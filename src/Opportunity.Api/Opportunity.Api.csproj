@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <AssemblyName>Opportunity.Api</AssemblyName>
+    <RootNamespace>Opportunity.Api</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Opportunity.Core\Opportunity.Core.csproj" />
+    <ProjectReference Include="..\Opportunity.Infrastructure\Opportunity.Infrastructure.csproj" />
+  </ItemGroup>
+</Project>

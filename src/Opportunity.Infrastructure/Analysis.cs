@@ -173,7 +173,7 @@ public sealed class AnalysisService
         foreach (var other in _store.GetListings(profileId, "all", "recent"))
         {
             var otherCondition = PriceParser.Condition(other.Title + " " + other.Description);
-            if (other.Id == listing.Id || other.State == "discarded" || other.Price is not > 0
+            if (other.Id == listing.Id || other.State == "discarded" || other.IrrelevantReason is not null || other.Price is not > 0
                 || !SafeUrl.TryHttp(other.Url, out var uri)
                 || !ReferenceMatching.Matches(listing.Title, listingCondition, other.Title, otherCondition))
             {
@@ -181,7 +181,9 @@ public sealed class AnalysisService
             }
             if (refs.Any(r => string.Equals(r.Url, uri.AbsoluteUri, StringComparison.OrdinalIgnoreCase))) continue;
             refs.Add(new ReferencePrice(other.Title, uri.AbsoluteUri, other.Price.Value, otherCondition,
-                other.CollectedAt, other.Source, "Outro anúncio importado neste perfil; confirme os detalhes."));
+                other.CollectedAt, other.Source, other.Indexed
+                    ? "Outro anúncio deste perfil com preço encontrado em busca indexada; confirme no anúncio."
+                    : "Outro anúncio importado neste perfil; confirme os detalhes."));
         }
         if (excludedCount > 0)
             uncertainties.Add("Resultados de pesquisa sem correspondência específica foram excluídos da comparação.");
@@ -213,7 +215,9 @@ public sealed class AnalysisService
 
         // 4) Ranking determinístico
         var cond = listingCondition;
-        var input = new RankingInput(listing.Price, profile.BudgetTotal, cond, reqs, upgradeCosts, travel, refs, uncertainties);
+        // Preço lido por busca indexada nunca é "conhecido": o custo no ranking é estimado até o usuário confirmar no anúncio.
+        var input = new RankingInput(listing.Price, profile.BudgetTotal, cond, reqs, upgradeCosts, travel, refs, uncertainties,
+            ListingPriceUnconfirmed: listing.Indexed && listing.Price is > 0);
         var rr = Ranking.Compute(input);
         warnings.AddRange(rr.Warnings);
 
@@ -234,6 +238,7 @@ public sealed class AnalysisService
             ComparablePrice = rr.Comparable,
             SuggestedMaxPrice = SuggestedMaxPrice(rr),
             Uncertainties = rr.Uncertainties.ToList(),
+            PriceSuspicion = PriceSanity.Check(listing.Price, rr.Comparable),
             Components = rr.Components.ToList(),
             Warnings = warnings.Distinct().ToList(),
         };
@@ -247,19 +252,125 @@ public sealed class RunService
 {
     readonly Store _store; readonly AnalysisService _analysis; readonly ILogger<RunService> _log;
     readonly IListingSearch? _listingSearch;
-    public RunService(Store store, AnalysisService analysis, ILogger<RunService> log, IListingSearch? listingSearch = null)
+    readonly IGeocoder? _geocoder;
+    public RunService(Store store, AnalysisService analysis, ILogger<RunService> log, IListingSearch? listingSearch = null, IGeocoder? geocoder = null)
     {
-        _store = store; _analysis = analysis; _log = log; _listingSearch = listingSearch;
+        _store = store; _analysis = analysis; _log = log; _listingSearch = listingSearch; _geocoder = geocoder;
+    }
+
+    /// <summary>Contexto de uma execução para conferir tipo e região. Geocodificações são limitadas (Nominatim: 1 req/s).</summary>
+    sealed class RelevanceContext
+    {
+        public GeoPoint? Origin;
+        public double? RadiusKm;
+        public int GeocodeBudget = 40;
+    }
+
+    /// <summary>
+    /// Tipo de item (título x perfil) e região (origem x local do anúncio). Local desconhecido nunca é tratado como local nem confirmado.
+    /// Só exclui quando é claro; sem dados suficientes o resultado fica incerto e continua visível.
+    /// </summary>
+    async Task<RelevanceVerdict> AssessAsync(ProfileDto profile, RelevanceContext ctx, string source, string title, string? location, string? url, CancellationToken ct)
+    {
+        var category = ListingRelevance.AssessCategory(profile.Name, profile.Params.Keywords, profile.Description, title);
+        if (category.Kind == Relevance.Irrelevant) return category;
+        var uf = Regions.UfFromText(location) ?? (source == "olx" ? Regions.UfFromOlxUrl(url) : null);
+        double? geocodedKm = null;
+        if (ctx.Origin is { } origin && ctx.RadiusKm is > 0 && !string.IsNullOrWhiteSpace(location) && _geocoder is not null && ctx.GeocodeBudget > 0)
+        {
+            ctx.GeocodeBudget--;
+            var places = await _geocoder.SearchAsync(location, ct);
+            if (places.Count > 0) geocodedKm = places.Min(p => Travel.HaversineKm(origin, new GeoPoint(p.Lat, p.Lon)));
+        }
+        return ListingRelevance.Combine(category, ListingRelevance.AssessRegion(ctx.Origin, ctx.RadiusKm, geocodedKm, uf));
+    }
+
+    /// <summary>
+    /// Reavalia os resultados indexados já salvos (inclusive os antigos): oculta os claramente irrelevantes e volta a mostrar os que
+    /// deixaram de ser. Só toca anúncios indexados no estado "new": importações manuais, favoritos, comprados e descartados ficam como estão.
+    /// Nada é apagado.
+    /// </summary>
+    async Task<int> ReassessSavedAsync(ProfileDto profile, RelevanceContext ctx, CancellationToken ct)
+    {
+        int changed = 0;
+        foreach (var l in _store.GetListings(profile.Id, "all", "recent"))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!l.Indexed || l.State != "new") continue;
+            var verdict = await AssessAsync(profile, ctx, l.Source, l.Title, l.Location, l.Url, ct);
+            if (_store.SetAutoHidden(profile.Id, l.Id, verdict.Kind == Relevance.Irrelevant ? verdict.Reason : null)) changed++;
+        }
+        return changed;
+    }
+
+    /// <summary>Máximo de anúncios antigos sem dados lidos de novo (backfill) por execução e fonte; cada leitura consome créditos do Tavily.</summary>
+    public const int BackfillMaxPerRun = 4;
+
+    /// <param name="Candidates">Anúncios antigos sem dados escolhidos para releitura; Attempts: extrações Tavily feitas; Updated: ganharam versão nova; Failed: sem leitura.</param>
+    sealed record BackfillOutcome(int Candidates, int Attempts, int Updated, int Failed, string? Error, string? StopReason);
+
+    /// <summary>
+    /// Anúncios indexados já salvos que ainda não têm dados da página e NÃO apareceram na busca desta execução (o topo da busca muda) ganham
+    /// uma leitura da página pela URL salva. Teto por execução, backoff para os indisponíveis (ver Store.RecordExtractFailure), nunca toca
+    /// importações manuais nem estados/ocultação (a leitura só cria versão nova com mais dados; a análise anterior fica desatualizada).
+    /// </summary>
+    async Task<BackfillOutcome> BackfillAsync(ProfileDto profile, string source, ISet<string> alreadyHandled, CancellationToken ct)
+    {
+        // Não gasta extração com o que o título já mostra ser de outro tipo (seria ocultado de qualquer forma).
+        var todo = _store.BackfillCandidates(profile.Id, source, BackfillMaxPerRun, alreadyHandled,
+            accept: x => ListingRelevance.AssessCategory(profile.Name, profile.Params.Keywords, profile.Description, x.Title).Kind != Relevance.Irrelevant);
+        if (todo.Count == 0) return new(0, 0, 0, 0, null, null);
+        var inputs = todo.Select(t => new ListingInput(source, t.SourceId, t.Url, t.Title, null, null, IndexedListing.Compose(false, null), [], null)).ToList();
+        var read = await _listingSearch!.ReadPagesAsync(source, inputs, ct);
+        if (read.Error is not null) return new(todo.Count, 0, 0, todo.Count, read.Error, null);
+        int updated = 0;
+        foreach (var l in read.Listings)
+        {
+            ct.ThrowIfCancellationRequested();
+            // markSeen: false — o anúncio não foi visto na busca de agora; só ganhou dados da página.
+            if (_store.UpsertListing(profile.Id, l, preserveExisting: true, improveIndexed: true, markSeen: false).Changed) updated++;
+        }
+        if (read.Unavailable is { } unavailableIds)
+            foreach (var id in unavailableIds) _store.RecordExtractFailure(source, id);
+        var stats = read.Stats ?? new ListingSearchStats(todo.Count, 0, read.Listings.Count, todo.Count - read.Listings.Count, 0, null);
+        return new(todo.Count, stats.ExtractAttempts, updated, stats.ExtractFailed, null, stats.ExtractStopReason);
+    }
+
+    static string SourceMessage(string label, ListingSearchStats stats, int useful, int irrelevant, int noPrice, BackfillOutcome backfill)
+    {
+        var sb = new StringBuilder();
+        sb.Append($"{label}: {stats.Found} anúncio(s) encontrado(s), {useful} útil(eis), {irrelevant} ignorado(s) por tipo ou região, {noPrice} sem preço conhecido.");
+        if (stats.ExtractAttempts + stats.ExtractSkipped + stats.ExtractFailed > 0)
+        {
+            sb.Append($" Leitura das páginas: {stats.Extracted} lida(s), {stats.ExtractFailed} indisponível(eis) ou com falha, {stats.ExtractSkipped} já lida(s) ou importada(s) manualmente;");
+            sb.Append($" {stats.ExtractAttempts} extração(ões) Tavily usada(s), que consomem créditos do seu Tavily.");
+        }
+        if (stats.ExtractStopReason is not null) sb.Append($" Leitura interrompida: {Text.Clean(stats.ExtractStopReason, 120)}.");
+        if (backfill.Candidates > 0)
+        {
+            sb.Append($" Anúncios antigos sem dados (fora da busca de agora): {backfill.Candidates} relido(s) (limite {BackfillMaxPerRun} por execução), {backfill.Updated} atualizado(s), {backfill.Failed} indisponível(eis) ou com falha;");
+            sb.Append($" {backfill.Attempts} extração(ões) Tavily adicional(is).");
+            if (backfill.Error is not null) sb.Append($" Releitura não feita: {Text.Clean(backfill.Error, 120)}.");
+            if (backfill.StopReason is not null) sb.Append($" Releitura interrompida: {Text.Clean(backfill.StopReason, 120)}.");
+        }
+        sb.Append(" Cobertura parcial; preço, local e descrição vêm de busca indexada: confirme no anúncio original.");
+        return sb.ToString();
     }
 
     public async Task ExecuteAsync(RunRow run, CancellationToken ct)
     {
         var sources = new List<SourceStatusDto>();
-        int ok = 0, failed = 0, aiFailed = 0;
+        int ok = 0, failed = 0, aiFailed = 0, reassessed = 0;
         try
         {
             var profile = _store.GetProfile(run.ProfileId);
             if (profile is null) { _store.CompleteRun(run.Id, "failed", "Perfil removido.", sources); return; }
+            var originPoint = profile.Origin ?? _store.GetSettings().Travel.Origin;
+            var relevance = new RelevanceContext
+            {
+                Origin = originPoint is null ? null : new GeoPoint(originPoint.Lat, originPoint.Lon),
+                RadiusKm = profile.Params.RadiusKm,
+            };
 
             foreach (var s in profile.Sources)
             {
@@ -285,8 +396,27 @@ public sealed class RunService
                             }
                             else
                             {
-                                foreach (var candidate in found.Listings) _store.UpsertListing(profile.Id, candidate, preserveExisting: true);
-                                sources.Add(new(s, "ok", $"{info.Label}: {found.Listings.Count} anúncio(s) indexado(s) encontrado(s). Cobertura parcial; confirme disponibilidade, preço e localização no original."));
+                                int useful = 0, irrelevant = 0, noPrice = 0;
+                                foreach (var candidate in found.Listings)
+                                {
+                                    ct.ThrowIfCancellationRequested();
+                                    var known = _store.IsInProfile(profile.Id, candidate.Source, candidate.SourceId);
+                                    var verdict = await AssessAsync(profile, relevance, candidate.Source, candidate.Title, candidate.Location, candidate.Url, ct);
+                                    // Resultado novo e claramente de outro tipo/região não é importado. Já salvo é melhorado e depois reavaliado (ocultado, nunca apagado).
+                                    if (verdict.Kind == Relevance.Irrelevant && !known) { irrelevant++; continue; }
+                                    var up = _store.UpsertListing(profile.Id, candidate, preserveExisting: true, improveIndexed: true);
+                                    if (verdict.Kind == Relevance.Irrelevant) { irrelevant++; continue; }
+                                    useful++;
+                                    if (_store.LatestVersion(profile.Id, up.ListingId) is { } stored && stored.Listing.Price is null) noPrice++;
+                                }
+                                // Páginas lidas sem dados: backoff para não reconsultar (e gastar créditos) sempre os mesmos.
+                                if (found.Unavailable is { } unavailableIds)
+                                    foreach (var id in unavailableIds) _store.RecordExtractFailure(s, id);
+                                var backfill = await BackfillAsync(profile, s, found.Listings.Select(l => l.SourceId).ToHashSet(StringComparer.Ordinal), ct);
+                                var stats = found.Stats ?? new ListingSearchStats(found.Listings.Count, 0, 0, 0, 0, null);
+                                var partialRead = stats.ExtractFailed > 0 || stats.ExtractStopReason is not null
+                                    || backfill.Failed > 0 || backfill.Error is not null || backfill.StopReason is not null;
+                                sources.Add(new(s, partialRead ? "partial" : "ok", SourceMessage(info.Label, stats, useful, irrelevant, noPrice, backfill)));
                             }
                         }
                         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -299,6 +429,9 @@ public sealed class RunService
                 }
                 else sources.Add(new(s, "unavailable", "Fonte desconhecida."));
             }
+
+            // Reavalia o que já estava salvo (inclusive resultados indexados antigos e incompletos) antes de gastar análises.
+            reassessed = await ReassessSavedAsync(profile, relevance, ct);
 
             foreach (var listingId in _store.ListingsNeedingAnalysis(run.ProfileId))
             {
@@ -320,8 +453,9 @@ public sealed class RunService
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception ex) { failed++; _log.LogWarning(ex, "Falha ao analisar anúncio {Listing}", listingId); }
             }
-            bool partial = failed > 0 || aiFailed > 0 || sources.Any(s => s.Status is "error" or "unavailable");
+            bool partial = failed > 0 || aiFailed > 0 || sources.Any(s => s.Status is "error" or "unavailable" or "partial");
             var summary = $"{ok} resultado(s) salvo(s)" +
+                (reassessed > 0 ? $", {reassessed} resultado(s) indexado(s) reclassificado(s) por tipo/região" : "") +
                 (aiFailed > 0 ? $", {aiFailed} com análise parcial por falha de IA" : "") +
                 (failed > 0 ? $", {failed} com falha ao analisar" : "") + ".";
             _store.CompleteRun(run.Id, partial ? "partial" : "succeeded", summary, sources);

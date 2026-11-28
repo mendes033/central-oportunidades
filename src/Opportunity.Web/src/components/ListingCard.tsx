@@ -76,7 +76,30 @@ export function ListingCard({ listing: l, selected, index, busy, onState }: List
             <PriceSpark points={l.priceHistory} />
             <PriceDelta points={l.priceHistory} />
           </div>
-          {a ? <CostSummary costs={a.costs} /> : <Badge tone="unknown" icon="question">Sem análise</Badge>}
+          {l.indexed ? (
+            <p className="small muted">
+              {l.price !== null ? 'Preço encontrado na busca na web; confirme no anúncio.' : 'Preço não encontrado na busca na web; confirme no anúncio.'}
+              {l.location ? '' : ' Local não confirmado.'}
+            </p>
+          ) : null}
+          {l.irrelevantReason ? (
+            <p className="small muted" role="note">
+              Ocultado automaticamente: {l.irrelevantReason}
+            </p>
+          ) : null}
+          {a?.priceSuspicion ? (
+            <p className="over" role="note" title={a.priceSuspicion}>
+              <Icon name="alert" size={14} />
+              Preço suspeito: confirme com o vendedor.
+            </p>
+          ) : null}
+          {a ? (
+            <CostSummary costs={a.costs} />
+          ) : (
+            <Badge tone="unknown" icon="question">
+              {l.analysisOutdated ? 'Análise desatualizada (dados novos)' : 'Sem análise'}
+            </Badge>
+          )}
           <div className="lcard__tags">
             <Badge tone={stateTone(l.state)}>{STATE_LABEL[l.state]}</Badge>
             {a ? <Badge tone={a.confidence === 'high' ? 'ok' : a.confidence === 'low' ? 'warn' : 'neutral'}>{CONFIDENCE_LABEL[a.confidence]}</Badge> : null}

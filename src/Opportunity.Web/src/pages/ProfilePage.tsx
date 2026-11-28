@@ -24,9 +24,10 @@ import { hrefs, isRunActive, navigate, useApi, useAsync, useProfiles } from '../
 import { useListingActions } from '../listingActions';
 import { useProfileActions } from '../profileActions';
 import type { Api } from '../api';
-import type { Listing, ListingFilter, ListingSort, ListingState, Profile } from '../types';
+import type { Listing, ListingFilter, ListingSort, Profile } from '../types';
 
-const STATES: ListingState[] = ['new', 'favorite', 'discarded', 'purchased'];
+// Inclui "irrelevant": o detalhe de um resultado ocultado automaticamente também precisa ser encontrado.
+const STATES: ListingFilter[] = ['new', 'favorite', 'discarded', 'purchased', 'irrelevant'];
 
 async function findListing(api: Api, profileId: number, listingId: number): Promise<Listing | null> {
   const lists = await Promise.all(STATES.map((s) => api.listListings(profileId, s, 'recent').catch(() => [] as Listing[])));
@@ -101,8 +102,12 @@ export function ProfilePage({ id, listingId }: { id: number; listingId: number |
       { value: 'favorite' as ListingFilter, label: 'Favoritos', count: profile?.counts.favorite },
       { value: 'purchased' as ListingFilter, label: 'Comprados', count: profile?.counts.purchased },
       { value: 'discarded' as ListingFilter, label: 'Descartados', count: profile?.counts.discarded },
+      // Só aparece quando há resultados ocultados: tipo ou região claramente fora do perfil (nada é apagado; é possível conferir o motivo).
+      ...((profile?.counts.irrelevant ?? 0) > 0 || filter === 'irrelevant'
+        ? [{ value: 'irrelevant' as ListingFilter, label: 'Ocultados (irrelevantes)', count: profile?.counts.irrelevant ?? 0 }]
+        : []),
     ],
-    [profile],
+    [profile, filter],
   );
 
   async function doDelete() {

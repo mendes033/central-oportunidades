@@ -22,10 +22,12 @@ Tipos auxiliares: `Kind = "known" | "estimated" | "unknown"`. Datas ISO-8601 UTC
   "origin": { "label": "string", "lat": -22.9, "lon": -47.06 } ,
   "lastRunAt": "iso|null", "nextRunAt": "iso|null",
   "lastRun": { "id": 9, "status": "pending|running|succeeded|partial|failed", "startedAt": "iso", "finishedAt": "iso|null",
-               "summary": "string|null", "sourceStatus": [ { "source": "olx", "status": "ok|unavailable|skipped|error", "message": "string" } ] },
-  "counts": { "total": 0, "new": 0, "favorite": 0, "discarded": 0, "purchased": 0 }
+               "summary": "string|null", "sourceStatus": [ { "source": "olx", "status": "ok|partial|unavailable|skipped|error", "message": "string" } ] },
+  "counts": { "total": 0, "new": 0, "favorite": 0, "discarded": 0, "purchased": 0, "irrelevant": 0 }
 }
 ```
+`sourceStatus.status = "partial"`: a fonte respondeu, mas parte das páginas dos anúncios não pôde ser lida (bloqueio, remoção, limite). A `message` traz encontrados, úteis, ignorados por tipo/região, sem preço, leituras ok/falhas e quantas extrações Tavily foram usadas (ver `docs/BUSCA-INDEXADA.md`).
+`counts.irrelevant`: resultados indexados ocultados automaticamente; não entram nos demais totais.
 (`origin` pode ser `null` → usa a origem das configurações.)
 
 - `GET /api/profiles` → `Profile[]`
@@ -43,10 +45,14 @@ Tipos auxiliares: `Kind = "known" | "estimated" | "unknown"`. Datas ISO-8601 UTC
   "title": "string", "price": 3500.0, "currency": "BRL", "location": "string|null", "description": "string|null",
   "imageUrls": ["https://..."], "collectedAt": "iso", "firstSeenAt": "iso", "lastSeenAt": "iso",
   "state": "new|favorite|discarded|purchased",
+  "indexed": false, "irrelevantReason": "string|null",
   "priceHistory": [ { "at": "iso", "price": 3800.0 } ],
-  "analysis": null
+  "analysis": null, "analysisOutdated": false
 }
 ```
+`analysisOutdated = true`: existe análise, mas de uma versão anterior do anúncio (os dados mudaram depois dela, inclusive por leitura feita em outro perfil que compartilha o anúncio). Nesse caso `analysis` vem `null`: ela não é exibida como atual nem tem posição no ranking (e não desloca as demais) até a reanálise; o histórico continua em `/analyses`.
+`indexed = true`: resultado de busca indexada (não importado manualmente); preço, local e descrição vêm da web e devem ser confirmados no anúncio (a UI mostra "preço encontrado, confirme no anúncio"). O custo do anúncio no ranking é `estimated`, nunca `known`.
+`irrelevantReason` preenchido: a Central ocultou o resultado da lista principal por ser claramente de outro tipo de item ou de região muito fora do raio (nada é apagado).
 `analysis` (quando existir; sempre a versão mais recente):
 ```json
 {
@@ -64,13 +70,14 @@ Tipos auxiliares: `Kind = "known" | "estimated" | "unknown"`. Datas ISO-8601 UTC
   "references": [ { "title": "string", "url": "https://...", "price": 3600, "condition": "new|used|unknown", "retrievedAt": "iso", "source": "string", "attributes": "string|null" } ],
   "comparablePrice": { "median": 3900, "count": 3, "deltaPct": -10.3 },
   "uncertainties": ["string"],
+  "priceSuspicion": "string|null",
   "components": [ { "key": "requirements", "label": "Requisitos", "points": 28, "max": 35, "note": "string" } ],
   "warnings": ["string"]
 }
 ```
 `costs.*.value` pode ser `null` com `kind:"unknown"`. `budget` é `null` se o perfil não tem orçamento.
 
-- `GET /api/profiles/{id}/listings?state=new|favorite|discarded|purchased|all(default: all exceto discarded)&sort=rank|price|recent` → `Listing[]` (rank ascendente = melhor; sem análise ao final)
+- `GET /api/profiles/{id}/listings?state=new|favorite|discarded|purchased|irrelevant|all&sort=rank|price|recent` → `Listing[]` (rank ascendente = melhor; sem análise ao final). Sem `state`: todos exceto descartados e ocultados. `irrelevant`: só os ocultados automaticamente. `all` explícito: tudo.
 - `PUT /api/profiles/{id}/listings/{listingId}/state` corpo `{ "state": "favorite" }` → `Listing`
 - `POST /api/profiles/{id}/listings/{listingId}/reanalyze` → `Listing` (nova versão; versões anteriores preservadas)
 - `GET /api/profiles/{id}/listings/{listingId}/analyses` → histórico de análises (`analysis[]`)

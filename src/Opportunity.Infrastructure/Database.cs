@@ -148,6 +148,18 @@ public sealed class Database
         ALTER TABLE analyses ADD COLUMN facts_key TEXT;
         ALTER TABLE analyses ADD COLUMN facts_json TEXT;
         """,
+        // v4: motivo da ocultação automática de resultados indexados claramente irrelevantes (não apaga nada; só tira da visão principal)
+        // e instante da última leitura da página do anúncio (evita extrair de novo a cada execução)
+        """
+        ALTER TABLE profile_listings ADD COLUMN auto_hidden_reason TEXT;
+        ALTER TABLE listings ADD COLUMN extracted_at TEXT;
+        """,
+        // v5: tentativas de leitura da página que não trouxeram dados (página indisponível ou sem o preço que já existia): backoff
+        // e limite para não reconsultar (e gastar créditos) indefinidamente os mesmos anúncios
+        """
+        ALTER TABLE listings ADD COLUMN extract_attempted_at TEXT;
+        ALTER TABLE listings ADD COLUMN extract_failures INTEGER NOT NULL DEFAULT 0;
+        """,
     ];
 
     public static int SchemaVersion => Migrations.Length;

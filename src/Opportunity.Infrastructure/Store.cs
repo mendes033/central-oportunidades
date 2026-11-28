@@ -39,9 +39,11 @@ public sealed class Store
         long id = r.Lng("id");
         // Leitura de contadores e última execução usa outra conexão para não conflitar com o reader aberto.
         using var c2 = _db.Open();
+        // Resultados ocultados automaticamente por irrelevância não entram nos totais da visão principal; têm contagem própria.
         var counts = c2.Query(
-            "SELECT state, COUNT(*) n FROM profile_listings WHERE profile_id=$p GROUP BY state",
+            "SELECT state, COUNT(*) n FROM profile_listings WHERE profile_id=$p AND auto_hidden_reason IS NULL GROUP BY state",
             x => (x.Str("state")!, x.Int("n")), ("$p", id));
+        int hidden = Convert.ToInt32(c2.Scalar("SELECT COUNT(*) FROM profile_listings WHERE profile_id=$p AND auto_hidden_reason IS NOT NULL", ("$p", id)));
         int Count(string s) => counts.Where(k => k.Item1 == s).Sum(k => k.Item2);
         var lastRun = c2.Query("SELECT * FROM runs WHERE profile_id=$p ORDER BY id DESC LIMIT 1", ReadRun, ("$p", id)).FirstOrDefault();
         return new ProfileDto
@@ -59,7 +61,7 @@ public sealed class Store
             LastRunAt = r.Date("last_run_at"),
             NextRunAt = r.Date("next_run_at"),
             LastRun = lastRun,
-            Counts = new ProfileCountsDto(counts.Sum(k => k.Item2), Count("new"), Count("favorite"), Count("discarded"), Count("purchased")),
+            Counts = new ProfileCountsDto(counts.Sum(k => k.Item2), Count("new"), Count("favorite"), Count("discarded"), Count("purchased"), hidden),
         };
     }
 
@@ -280,12 +282,20 @@ public sealed class Store
     static string HashOf(ListingInput i) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{i.Title}|{i.Price}|{i.Location}|{i.Description}"))).ToLowerInvariant();
 
-    /// <summary>Deduplica por (fonte, id). Guarda cada versão distinta do anúncio e o histórico de preço. Associa ao perfil.</summary>
-    public UpsertResult UpsertListing(long profileId, ListingInput i, bool preserveExisting = false)
+    /// <summary>
+    /// Deduplica por (fonte, id). Guarda cada versão distinta do anúncio e o histórico de preço. Associa ao perfil.
+    /// <paramref name="preserveExisting"/>: anúncio já guardado nunca ganha versão nova (importação manual nunca é sobrescrita).
+    /// <paramref name="markSeen"/>: falso na releitura de anúncios antigos (backfill), que não foram vistos na busca de agora (não mexe em last_seen_at).
+    /// <paramref name="improveIndexed"/> (resultados de busca indexada): se a versão mais recente também é indexada, os dados são
+    /// melhorados por <see cref="IndexedMerge.Merge"/> (nunca perde dado já lido da página); se a versão mais recente NÃO é indexada
+    /// (importação manual), nada é alterado, mesmo que preserveExisting seja false. O estado do anúncio no perfil nunca muda aqui.
+    /// </summary>
+    public UpsertResult UpsertListing(long profileId, ListingInput incoming, bool preserveExisting = false, bool improveIndexed = false, bool markSeen = true)
     {
         using var c = _db.Open();
         return c.Tx(() =>
         {
+            var i = incoming;
             var now = Now();
             bool isNew = false;
             var existing = c.Scalar("SELECT id FROM listings WHERE source=$s AND source_id=$sid", ("$s", i.Source), ("$sid", i.SourceId));
@@ -299,12 +309,33 @@ public sealed class Store
             }
             else lid = Convert.ToInt64(existing);
 
+            var last = c.Query("SELECT id, content_hash, price, title, location, description FROM listing_versions WHERE listing_id=$l ORDER BY id DESC LIMIT 1",
+                r => (Id: r.Lng("id"), Hash: r.Str("content_hash")!, Price: r.Dec("price"), Title: r.Str("title")!, Location: r.Str("location"), Description: r.Str("description")),
+                ("$l", lid)).FirstOrDefault();
+            bool keepOld = preserveExisting;
+            bool keptPrevious = false; // leitura nova da página sem o preço que já existia: a versão guardada fica inteira
+            if (improveIndexed && last.Hash is not null)
+            {
+                if (IndexedListing.IsIndexed(last.Description))
+                {
+                    keptPrevious = IndexedMerge.KeepsPrevious(i, last.Price, last.Description);
+                    i = IndexedMerge.Merge(i, last.Title, last.Price, last.Location, last.Description);
+                    keepOld = false;
+                }
+                else keepOld = true;
+            }
             var hash = HashOf(i);
-            var last = c.Query("SELECT id, content_hash, price FROM listing_versions WHERE listing_id=$l ORDER BY id DESC LIMIT 1",
-                r => (Id: r.Lng("id"), Hash: r.Str("content_hash")!, Price: r.Dec("price")), ("$l", lid)).FirstOrDefault();
-            bool changed = last.Hash is null || (!preserveExisting && last.Hash != hash);
+            bool changed = last.Hash is null || (!keepOld && last.Hash != hash);
             long versionId = last.Hash is null ? 0 : last.Id;
             bool priceChanged = false;
+            if (improveIndexed && IndexedListing.HasPageData(incoming.Description) && (last.Hash is null || IndexedListing.IsIndexed(last.Description)))
+            {
+                if (keptPrevious)
+                    // A leitura aconteceu (e custou), mas não confirma a versão guardada: não vira "lida agora"; conta como tentativa sem dado.
+                    c.Exec("UPDATE listings SET extract_attempted_at=$now, extract_failures=extract_failures+1 WHERE id=$l", ("$now", now), ("$l", lid));
+                else
+                    c.Exec("UPDATE listings SET extracted_at=$now, extract_attempted_at=$now, extract_failures=0 WHERE id=$l", ("$now", now), ("$l", lid));
+            }
             if (changed)
             {
                 c.Exec(@"INSERT INTO listing_versions(listing_id,collected_at,title,price,location,description,image_urls_json,raw_json,content_hash)
@@ -327,45 +358,57 @@ public sealed class Store
                 // state_changed_at: anúncio já existente (de outro perfil) passa a ser comparável deste perfil agora.
                 c.Exec("INSERT INTO profile_listings(profile_id,listing_id,state,first_seen_at,last_seen_at,state_changed_at) VALUES($p,$l,'new',$now,$now,$now)",
                     ("$p", profileId), ("$l", lid), ("$now", now));
-            else
+            else if (markSeen)
                 c.Exec("UPDATE profile_listings SET last_seen_at=$now WHERE profile_id=$p AND listing_id=$l", ("$now", now), ("$p", profileId), ("$l", lid));
             return new UpsertResult(lid, isNew, changed, priceChanged, versionId);
         });
     }
 
     const string ListingSql = @"
-        SELECT pl.profile_id, pl.listing_id AS id, pl.state, pl.first_seen_at, pl.last_seen_at,
+        SELECT pl.profile_id, pl.listing_id AS id, pl.state, pl.first_seen_at, pl.last_seen_at, pl.auto_hidden_reason,
                l.source, l.source_id, l.url, v.id AS version_id, v.collected_at, v.title, v.price, v.location, v.description, v.image_urls_json
         FROM profile_listings pl
         JOIN listings l ON l.id = pl.listing_id
         JOIN listing_versions v ON v.id = (SELECT MAX(id) FROM listing_versions WHERE listing_id = l.id)
         WHERE pl.profile_id = $p";
 
-    ListingDto ReadListing(SqliteDataReader r) => new()
+    ListingDto ReadListing(SqliteDataReader r)
     {
-        Id = r.Lng("id"),
-        ProfileId = r.Lng("profile_id"),
-        Source = r.Str("source")!,
-        SourceId = r.Str("source_id")!,
-        Url = r.Str("url"),
-        Title = r.Str("title")!,
-        Price = r.Dec("price"),
-        Location = r.Str("location"),
-        Description = r.Str("description"),
-        ImageUrls = Json.De<List<string>>(r.Str("image_urls_json")) ?? [],
-        CollectedAt = r.Date("collected_at")!.Value,
-        FirstSeenAt = r.Date("first_seen_at")!.Value,
-        LastSeenAt = r.Date("last_seen_at")!.Value,
-        State = r.Str("state")!,
-    };
+        var description = r.Str("description");
+        return new()
+        {
+            Id = r.Lng("id"),
+            VersionId = r.Lng("version_id"),
+            ProfileId = r.Lng("profile_id"),
+            Source = r.Str("source")!,
+            SourceId = r.Str("source_id")!,
+            Url = r.Str("url"),
+            Title = r.Str("title")!,
+            Price = r.Dec("price"),
+            Location = r.Str("location"),
+            Description = description,
+            ImageUrls = Json.De<List<string>>(r.Str("image_urls_json")) ?? [],
+            CollectedAt = r.Date("collected_at")!.Value,
+            FirstSeenAt = r.Date("first_seen_at")!.Value,
+            LastSeenAt = r.Date("last_seen_at")!.Value,
+            State = r.Str("state")!,
+            Indexed = IndexedListing.IsIndexed(description),
+            IrrelevantReason = r.Str("auto_hidden_reason"),
+        };
+    }
 
+    /// <summary>
+    /// state: new/favorite/discarded/purchased filtram por estado; "irrelevant" lista os resultados ocultados automaticamente;
+    /// "all" devolve tudo (uso interno e API explícita); sem estado, a visão principal: sem descartados e sem ocultados.
+    /// </summary>
     public List<ListingDto> GetListings(long profileId, string? state, string sort)
     {
         using var c = _db.Open();
         var sql = ListingSql;
         var ps = new List<(string, object?)> { ("$p", profileId) };
-        if (!string.IsNullOrEmpty(state) && state != "all") { sql += " AND pl.state=$s"; ps.Add(("$s", state)); }
-        else if (state != "all") sql += " AND pl.state <> 'discarded'";
+        if (state == "irrelevant") sql += " AND pl.auto_hidden_reason IS NOT NULL";
+        else if (!string.IsNullOrEmpty(state) && state != "all") { sql += " AND pl.state=$s AND pl.auto_hidden_reason IS NULL"; ps.Add(("$s", state)); }
+        else if (state != "all") sql += " AND pl.state <> 'discarded' AND pl.auto_hidden_reason IS NULL";
         var items = c.Query(sql, ReadListing, ps.ToArray());
         return Decorate(c, profileId, items, sort);
     }
@@ -380,10 +423,19 @@ public sealed class Store
         return all.FirstOrDefault(x => x.Id == listingId);
     }
 
+    /// <summary>
+    /// Anexa histórico de preço e a análise ATUAL. Uma análise feita sobre uma versão anterior do anúncio (dados novos depois dela: preço,
+    /// local, descrição) NÃO é a análise atual: não aparece como nota do anúncio, não tem posição no ranking e não desloca a posição dos
+    /// demais; o anúncio vem com <see cref="ListingDto.AnalysisOutdated"/> até ser reanalisado. O histórico continua em ListAnalyses.
+    /// Vale para qualquer perfil que compartilhe o anúncio: a conferência é pela versão do anúncio, não pelo perfil que a atualizou.
+    /// </summary>
     List<ListingDto> Decorate(SqliteConnection c, long profileId, List<ListingDto> items, string sort)
     {
-        var analyses = c.Query(@"SELECT * FROM analyses a WHERE a.profile_id=$p AND a.id=(SELECT MAX(id) FROM analyses WHERE profile_id=a.profile_id AND listing_id=a.listing_id)",
-            ReadAnalysis, ("$p", profileId)).ToDictionary(a => a.ListingId, a => a.Dto);
+        var latestAnalyses = c.Query(@"SELECT * FROM analyses a WHERE a.profile_id=$p AND a.id=(SELECT MAX(id) FROM analyses WHERE profile_id=a.profile_id AND listing_id=a.listing_id)",
+            ReadAnalysis, ("$p", profileId)).ToDictionary(a => a.ListingId);
+        var currentVersion = items.ToDictionary(i => i.Id, i => i.VersionId);
+        var analyses = latestAnalyses.Where(kv => !currentVersion.TryGetValue(kv.Key, out var v) || kv.Value.VersionId >= v)
+            .ToDictionary(kv => kv.Key, kv => kv.Value.Dto);
         var history = c.Query(@"SELECT h.listing_id, h.observed_at, h.price FROM price_history h
                                 WHERE h.listing_id IN (SELECT listing_id FROM profile_listings WHERE profile_id=$p) ORDER BY h.id",
             r => (r.Lng("listing_id"), new PricePointDto(r.Date("observed_at")!.Value, r.Dec("price")!.Value)), ("$p", profileId))
@@ -392,8 +444,9 @@ public sealed class Store
         // Posição no ranking calculada sobre TODOS os anúncios ativos do perfil com nota (exclui descartados).
         var ranked = c.Query(@"SELECT a.listing_id, a.score FROM analyses a
                                JOIN profile_listings pl ON pl.listing_id=a.listing_id AND pl.profile_id=a.profile_id
-                               WHERE a.profile_id=$p AND pl.state <> 'discarded' AND a.score IS NOT NULL
+                               WHERE a.profile_id=$p AND pl.state <> 'discarded' AND pl.auto_hidden_reason IS NULL AND a.score IS NOT NULL
                                  AND a.id=(SELECT MAX(id) FROM analyses WHERE profile_id=a.profile_id AND listing_id=a.listing_id)
+                                 AND a.listing_version_id >= (SELECT MAX(id) FROM listing_versions WHERE listing_id=a.listing_id)
                                ORDER BY a.score DESC, a.listing_id",
             r => r.Lng("listing_id"), ("$p", profileId));
         var rankOf = ranked.Select((id, idx) => (id, idx)).ToDictionary(x => x.id, x => x.idx + 1);
@@ -402,6 +455,7 @@ public sealed class Store
         {
             PriceHistory = history.GetValueOrDefault(i.Id) ?? [],
             Analysis = analyses.TryGetValue(i.Id, out var a) ? a with { Rank = rankOf.TryGetValue(i.Id, out var rk) ? rk : null } : null,
+            AnalysisOutdated = latestAnalyses.ContainsKey(i.Id) && !analyses.ContainsKey(i.Id),
         }).ToList();
 
         IEnumerable<ListingDto> ordered = sort switch
@@ -423,14 +477,121 @@ public sealed class Store
             if (old is null) return false;
             // Só descartar/restaurar muda o conjunto de comparáveis dos outros anúncios do perfil.
             bool togglesComparable = (old == "discarded") != (state == "discarded");
-            c.Exec("UPDATE profile_listings SET state=$s, state_changed_at=CASE WHEN $t=1 THEN $now ELSE state_changed_at END WHERE profile_id=$p AND listing_id=$l",
+            // A decisão do usuário vale mais que a classificação automática: qualquer mudança de estado limpa a ocultação.
+            c.Exec("UPDATE profile_listings SET state=$s, auto_hidden_reason=NULL, state_changed_at=CASE WHEN $t=1 THEN $now ELSE state_changed_at END WHERE profile_id=$p AND listing_id=$l",
                 ("$s", state), ("$t", togglesComparable ? 1 : 0), ("$now", Now()), ("$p", profileId), ("$l", listingId));
             return true;
         });
     }
 
+    /// <summary>
+    /// Oculta (reason != null) ou volta a mostrar (null) um resultado indexado que a Central classificou. Só mexe em anúncios no estado
+    /// "new": favoritos, comprados e descartados pelo usuário nunca são alterados. Nada é apagado. Retorna true se mudou.
+    /// </summary>
+    public bool SetAutoHidden(long profileId, long listingId, string? reason)
+    {
+        using var c = _db.Open();
+        return c.Exec("UPDATE profile_listings SET auto_hidden_reason=$r WHERE profile_id=$p AND listing_id=$l AND state='new' AND auto_hidden_reason IS NOT $r",
+            ("$r", reason is null ? null : Text.Line(reason, 400)), ("$p", profileId), ("$l", listingId)) > 0;
+    }
+
+    /// <summary>O anúncio (fonte, id) já está associado a este perfil?</summary>
+    public bool IsInProfile(long profileId, string source, string sourceId)
+    {
+        using var c = _db.Open();
+        return c.Scalar("SELECT 1 FROM profile_listings pl JOIN listings l ON l.id=pl.listing_id WHERE pl.profile_id=$p AND l.source=$s AND l.source_id=$sid",
+            ("$p", profileId), ("$s", source), ("$sid", sourceId)) is not null;
+    }
+
+    /// <summary>
+    /// Vale gastar uma extração da página? Sim se o anúncio é desconhecido ou indexado sem dados da página (inclusive no formato antigo)
+    /// ou se a última leitura é mais velha que <paramref name="maxAge"/>. Anúncio importado manualmente nunca é extraído.
+    /// </summary>
+    public bool NeedsExtraction(string source, string sourceId, TimeSpan maxAge)
+    {
+        using var c = _db.Open();
+        var rows = c.Query(@"SELECT l.extracted_at, l.extract_attempted_at, l.extract_failures, v.description FROM listings l
+                             JOIN listing_versions v ON v.id=(SELECT MAX(id) FROM listing_versions WHERE listing_id=l.id)
+                             WHERE l.source=$s AND l.source_id=$sid",
+            r => (At: r.Str("extracted_at"), Attempted: r.Str("extract_attempted_at"), Failures: r.Int("extract_failures"), Desc: r.Str("description")),
+            ("$s", source), ("$sid", sourceId));
+        if (rows.Count == 0) return true;
+        var row = rows[0];
+        if (!IndexedListing.IsIndexed(row.Desc)) return false;
+        if (!BackoffAllows(row.Failures, row.Attempted)) return false; // indisponível/sem dado nas últimas tentativas: não reconsulta já
+        if (!IndexedListing.HasPageData(row.Desc) || row.At is null) return true;
+        return DateTimeOffset.UtcNow - ParseStamp(row.At) > maxAge;
+    }
+
+    static DateTimeOffset ParseStamp(string s) =>
+        DateTimeOffset.Parse(s, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
+
+    /// <summary>Tentativas seguidas sem dado (página indisponível ou sem o preço que já existia) após as quais a Central para de consultar o anúncio.</summary>
+    public const int MaxExtractFailures = 4;
+
+    /// <summary>Espera mínima depois da n-ésima tentativa sem dado: 24 h, 48 h, 96 h; na quarta, nunca mais automaticamente.</summary>
+    public static TimeSpan ExtractBackoff(int failures) => TimeSpan.FromHours(24 * Math.Pow(2, Math.Max(0, failures - 1)));
+
+    static bool BackoffAllows(int failures, string? attemptedAt)
+    {
+        if (failures <= 0) return true;
+        if (failures >= MaxExtractFailures) return false;
+        return attemptedAt is null || DateTimeOffset.UtcNow - ParseStamp(attemptedAt) >= ExtractBackoff(failures);
+    }
+
+    /// <summary>
+    /// Registra uma tentativa de leitura da página que não trouxe dados (indisponível). Só anúncios indexados; importações manuais nunca
+    /// são tocadas. Só contadores: título, preço, local, descrição, estado e análises não mudam.
+    /// </summary>
+    public void RecordExtractFailure(string source, string sourceId)
+    {
+        using var c = _db.Open();
+        c.Tx(() =>
+        {
+            var row = c.Query(@"SELECT l.id, v.description FROM listings l
+                                JOIN listing_versions v ON v.id=(SELECT MAX(id) FROM listing_versions WHERE listing_id=l.id)
+                                WHERE l.source=$s AND l.source_id=$sid",
+                r => (Id: r.Lng("id"), Desc: r.Str("description")), ("$s", source), ("$sid", sourceId)).FirstOrDefault();
+            if (row == default || !IndexedListing.IsIndexed(row.Desc)) return 0;
+            return c.Exec("UPDATE listings SET extract_attempted_at=$now, extract_failures=extract_failures+1 WHERE id=$l", ("$now", Now()), ("$l", row.Id));
+        });
+    }
+
+    /// <summary>Anúncio indexado já salvo, sem dados da página, que vale tentar ler de novo (fora ou dentro do topo da busca atual).</summary>
+    public sealed record BackfillCandidate(string Source, string SourceId, string Url, string Title);
+
+    /// <summary>
+    /// Anúncios indexados deste perfil e fonte que ainda não têm dados da página (inclusive no formato antigo), ativos (nem descartados
+    /// nem ocultados) e cuja URL é de anúncio individual válido, respeitando o backoff de tentativas sem dado. Importações manuais nunca
+    /// entram. Os nunca tentados vêm primeiro, depois os de tentativa mais antiga. No máximo <paramref name="limit"/>.
+    /// </summary>
+    public List<BackfillCandidate> BackfillCandidates(long profileId, string source, int limit, ISet<string>? exclude = null, Func<BackfillCandidate, bool>? accept = null)
+    {
+        if (limit <= 0) return [];
+        using var c = _db.Open();
+        var rows = c.Query(@"SELECT l.source_id, l.url, l.extract_attempted_at, l.extract_failures, v.title, v.description
+                             FROM profile_listings pl
+                             JOIN listings l ON l.id=pl.listing_id
+                             JOIN listing_versions v ON v.id=(SELECT MAX(id) FROM listing_versions WHERE listing_id=l.id)
+                             WHERE pl.profile_id=$p AND l.source=$s AND pl.state <> 'discarded' AND pl.auto_hidden_reason IS NULL
+                             ORDER BY pl.first_seen_at DESC, l.id DESC",
+            r => (SourceId: r.Str("source_id")!, Url: r.Str("url"), Attempted: r.Str("extract_attempted_at"), Failures: r.Int("extract_failures"),
+                  Title: r.Str("title")!, Desc: r.Str("description")),
+            ("$p", profileId), ("$s", source));
+        return rows
+            .Where(x => IndexedListing.IsIndexed(x.Desc) && !IndexedListing.HasPageData(x.Desc))
+            .Where(x => exclude is null || !exclude.Contains(x.SourceId))
+            .Where(x => BackoffAllows(x.Failures, x.Attempted))
+            .Where(x => TavilyListingSearch.TryListingUrl(source, x.Url, out var uri) && SourceIds.FromUrl(source, uri.AbsoluteUri) == x.SourceId)
+            .OrderBy(x => x.Attempted is null ? 0 : 1).ThenBy(x => x.Attempted, StringComparer.Ordinal)
+            .Select(x => new BackfillCandidate(source, x.SourceId, x.Url!, x.Title))
+            .Where(x => accept is null || accept(x))
+            .Take(limit)
+            .ToList();
+    }
+
     sealed record StaleRow(long Id, string State, string? StateChangedAt, long VersionId, string CollectedAt, string Title, string? Description,
-        decimal? Price, string? Url, long AnVersion, string? AnAt, ItemCondition Cond);
+        decimal? Price, string? Url, long AnVersion, string? AnAt, ItemCondition Cond, string? Hidden = null);
 
     /// <summary>
     /// Anúncios ativos do perfil cuja análise mais recente está desatualizada: sem análise, versão do anúncio mais nova,
@@ -446,7 +607,7 @@ public sealed class Store
         var profileStamp = c.Scalar("SELECT updated_at FROM profiles WHERE id=$p", ("$p", profileId)) as string;
         if (profileStamp is null) return [];
         var settingsStamp = c.Scalar("SELECT value FROM settings WHERE key='analysis_stamp'") as string ?? "";
-        var rows = c.Query(@"SELECT pl.listing_id, pl.state, pl.state_changed_at, l.url, v.id AS version_id, v.collected_at, v.title, v.description, v.price,
+        var rows = c.Query(@"SELECT pl.listing_id, pl.state, pl.state_changed_at, pl.auto_hidden_reason, l.url, v.id AS version_id, v.collected_at, v.title, v.description, v.price,
                                (SELECT listing_version_id FROM analyses a WHERE a.profile_id=pl.profile_id AND a.listing_id=pl.listing_id ORDER BY a.id DESC LIMIT 1) AS an_version,
                                (SELECT COALESCE(inputs_at, created_at) FROM analyses a WHERE a.profile_id=pl.profile_id AND a.listing_id=pl.listing_id ORDER BY a.id DESC LIMIT 1) AS an_at
                              FROM profile_listings pl
@@ -455,14 +616,15 @@ public sealed class Store
                              WHERE pl.profile_id=$p ORDER BY pl.listing_id",
             r => new StaleRow(r.Lng("listing_id"), r.Str("state")!, r.Str("state_changed_at"), r.Lng("version_id"), r.Str("collected_at")!, r.Str("title")!,
                 r.Str("description"), r.Dec("price"), r.Str("url"),
-                r.IsDBNull(r.GetOrdinal("an_version")) ? 0L : r.Lng("an_version"), r.Str("an_at"), ItemCondition.Unknown), ("$p", profileId))
+                r.IsDBNull(r.GetOrdinal("an_version")) ? 0L : r.Lng("an_version"), r.Str("an_at"), ItemCondition.Unknown, r.Str("auto_hidden_reason")), ("$p", profileId))
             .Select(x => x with { Cond = PriceParser.Condition(x.Title + " " + x.Description) }).ToList();
         // Datas ISO-8601 UTC com o mesmo formato (SqlExt.Iso): comparação de texto preserva a ordem cronológica.
         static bool After(string? a, string b) => a is not null && string.CompareOrdinal(a, b) > 0;
 
         var result = new List<long>();
         var upToDate = new List<StaleRow>();
-        foreach (var x in rows.Where(x => x.State != "discarded"))
+        // Ocultados por irrelevância não gastam análise (IA/pesquisa); descartados também não.
+        foreach (var x in rows.Where(x => x.State != "discarded" && x.Hidden is null))
         {
             bool stale = x.AnAt is null || x.AnVersion < x.VersionId || After(profileStamp, x.AnAt) || After(settingsStamp, x.AnAt);
             if (stale) result.Add(x.Id); else upToDate.Add(x);
@@ -485,7 +647,7 @@ public sealed class Store
         {
             bool stale = changed.Any(o =>
             {
-                if (o.Id == x.Id || !(After(o.CollectedAt, x.AnAt!) || After(o.StateChangedAt, x.AnAt!))) return false;
+                if (o.Id == x.Id || o.Hidden is not null || !(After(o.CollectedAt, x.AnAt!) || After(o.StateChangedAt, x.AnAt!))) return false;
                 if (o.State == "discarded" && !After(o.StateChangedAt, x.AnAt!)) return false; // descartado antes da análise
                 if (Comparable(x, o, o.Title, o.Description, o.Price)) return true;
                 // Versão que o comparável tinha quando a análise leu os dados: se casava, a análise usou um valor que mudou.
@@ -524,10 +686,10 @@ public sealed class Store
 
     // ---------- análises ----------
 
-    (long ListingId, AnalysisDto Dto) ReadAnalysis(SqliteDataReader r)
+    (long ListingId, AnalysisDto Dto, long VersionId) ReadAnalysis(SqliteDataReader r)
     {
         var dto = Json.De<AnalysisDto>(r.Str("result_json"))!;
-        return (r.Lng("listing_id"), dto with { Id = r.Lng("id"), Version = r.Int("version"), CreatedAt = r.Date("created_at")!.Value });
+        return (r.Lng("listing_id"), dto with { Id = r.Lng("id"), Version = r.Int("version"), CreatedAt = r.Date("created_at")!.Value }, r.Lng("listing_version_id"));
     }
 
     /// <param name="inputsAt">Instante em que os dados usados (perfil, comparáveis, configurações) foram lidos; padrão: agora.</param>

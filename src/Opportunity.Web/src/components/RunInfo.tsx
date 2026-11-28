@@ -15,11 +15,12 @@ const RUN_TONE: Record<RunStatus, Tone> = { pending: 'info', running: 'info', su
 
 export const SOURCE_LABEL: Record<SourceRunStatus, string> = {
   ok: 'pesquisada',
+  partial: 'pesquisada, com leituras parciais',
   unavailable: 'indisponível',
   skipped: 'não pesquisada',
   error: 'com erro',
 };
-const SOURCE_TONE: Record<SourceRunStatus, Tone> = { ok: 'ok', unavailable: 'bad', skipped: 'neutral', error: 'bad' };
+const SOURCE_TONE: Record<SourceRunStatus, Tone> = { ok: 'ok', partial: 'warn', unavailable: 'bad', skipped: 'neutral', error: 'bad' };
 
 export function RunStatusBadge({ run }: { run: Run | null }) {
   if (!run) return <Badge tone="neutral">Nunca executado</Badge>;
@@ -35,10 +36,13 @@ export function profileStatusBadge(p: Profile) {
 }
 
 export function isSourceProblem(s: SourceStatus): boolean {
-  return s.status === 'unavailable' || s.status === 'error';
+  return s.status === 'unavailable' || s.status === 'error' || s.status === 'partial';
 }
 
-/** Status por fonte da última execução. Fontes com problema mostram a mensagem em texto (não só cor). */
+/**
+ * Status por fonte da última execução. Nome e status ficam sempre visíveis (em texto, não só cor);
+ * a mensagem completa fica num <details> nativo, fechado por padrão, para não empurrar a lista de anúncios.
+ */
 export function SourceStatusList({ items }: { items: SourceStatus[] }) {
   if (items.length === 0) return <p className="muted small">Sem informação por fonte.</p>;
   return (
@@ -48,7 +52,14 @@ export function SourceStatusList({ items }: { items: SourceStatus[] }) {
           <Badge tone={SOURCE_TONE[s.status]} icon={isSourceProblem(s) ? 'alert' : s.status === 'ok' ? 'check' : 'dot'}>
             {sourceLabel(s.source)}: {s.source === 'manual' && s.status === 'ok' ? 'disponível' : SOURCE_LABEL[s.status]}
           </Badge>
-          {s.message ? <span className="small muted">{s.message}</span> : null}
+          {s.message ? (
+            <details className="srcstat__details">
+              <summary>
+                <span className="srcstat__summary-text">Detalhes de {sourceLabel(s.source)}</span>
+              </summary>
+              <p className="srcstat__message small">{s.message}</p>
+            </details>
+          ) : null}
         </li>
       ))}
     </ul>

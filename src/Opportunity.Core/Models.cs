@@ -50,7 +50,9 @@ public sealed record RankingInput(
     IReadOnlyList<UpgradeEstimate> Upgrades,
     TravelCost Travel,
     IReadOnlyList<ReferencePrice> References,
-    IReadOnlyList<string> Uncertainties);
+    IReadOnlyList<string> Uncertainties,
+    // ListingPriceUnconfirmed: preço vindo de busca indexada (não digitado por quem importou) é estimativa até ser confirmado no anúncio.
+    bool ListingPriceUnconfirmed = false);
 
 public sealed record RankingResult(
     double? Score,

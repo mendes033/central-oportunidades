@@ -44,7 +44,8 @@ public sealed record SourceStatusDto(string Source, string Status, string Messag
 public sealed record RunDto(long Id, string Status, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt, string? Summary,
     List<SourceStatusDto> SourceStatus, bool AlreadyActive = false);
 
-public sealed record ProfileCountsDto(int Total, int New, int Favorite, int Discarded, int Purchased);
+/// <summary>Irrelevant: resultados indexados que a Central ocultou da visão principal por serem claramente de outro tipo/região (não entram nos demais totais).</summary>
+public sealed record ProfileCountsDto(int Total, int New, int Favorite, int Discarded, int Purchased, int Irrelevant = 0);
 
 public sealed record ProfileDto
 {
@@ -88,6 +89,8 @@ public sealed record AnalysisDto
     public ComparablePrice? ComparablePrice { get; init; }
     public decimal? SuggestedMaxPrice { get; init; }
     public List<string> Uncertainties { get; init; } = [];
+    /// <summary>Motivo (pt-BR) quando o preço anunciado parece simbólico/fictício/fora da realidade (<see cref="PriceSanity"/>); é suspeita, nunca certeza. Null = sem suspeita (ou análise antiga).</summary>
+    public string? PriceSuspicion { get; init; }
     public List<ScoreComponent> Components { get; init; } = [];
     public List<string> Warnings { get; init; } = [];
 }
@@ -109,8 +112,18 @@ public sealed record ListingDto
     public DateTimeOffset FirstSeenAt { get; init; }
     public DateTimeOffset LastSeenAt { get; init; }
     public string State { get; init; } = "new";
+    /// <summary>Resultado de busca indexada (não importado manualmente): preço, local e descrição vêm da web e devem ser confirmados no anúncio.</summary>
+    public bool Indexed { get; init; }
+    /// <summary>Quando preenchido, a Central ocultou este resultado da visão principal por ser claramente irrelevante (o motivo fica aqui).</summary>
+    public string? IrrelevantReason { get; init; }
     public List<PricePointDto> PriceHistory { get; init; } = [];
+    /// <summary>Análise ATUAL: sempre da versão mais recente do anúncio. Nunca uma análise de versão anterior.</summary>
     public AnalysisDto? Analysis { get; init; }
+    /// <summary>Existe análise, mas de uma versão anterior do anúncio (dados mudaram depois): ela não é exibida nem ranqueada até a reanálise.</summary>
+    public bool AnalysisOutdated { get; init; }
+    /// <summary>Versão mais recente do anúncio (uso interno; não vai para a API).</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long VersionId { get; init; }
 }
 
 public sealed record ImportRequest(string? Url, string Title, decimal? Price, string? Location, string? Description, string? Source);

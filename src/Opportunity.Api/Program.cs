@@ -70,7 +70,8 @@ builder.Services.AddSingleton<ISecretVault, SecretVault>();
 foreach (var name in new[] { "ai", "geo", "search" })
     builder.Services.AddHttpClient(name, c =>
     {
-        c.Timeout = name == "ai" ? TimeSpan.FromSeconds(240) : TimeSpan.FromSeconds(25);
+        // "search" também faz leituras Tavily Extract com extract_depth "advanced", mais lentas que a "basic".
+        c.Timeout = name switch { "ai" => TimeSpan.FromSeconds(240), "search" => TimeSpan.FromSeconds(60), _ => TimeSpan.FromSeconds(25) };
         // Identificação genérica exigida por Nominatim/OSRM; sem dados pessoais.
         c.DefaultRequestHeaders.UserAgent.ParseAdd("central-oportunidades-local/0.1");
     }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
@@ -80,7 +81,9 @@ builder.Services.AddSingleton<IRouteService, OsrmRouteService>();
 builder.Services.AddSingleton<IReferenceSearch>(sp => new TavilyReferenceSearch(
     sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<ISecretVault>(), () => store.GetSettings().Search.Provider));
 builder.Services.AddSingleton<IListingSearch>(sp => new TavilyListingSearch(
-    sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<ISecretVault>(), () => store.GetSettings().Search.Provider));
+    sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<ISecretVault>(), () => store.GetSettings().Search.Provider,
+    // Só gasta extração (créditos do Tavily) com anúncio novo, sem leitura da página ou com leitura antiga; importação manual nunca é extraída.
+    (source, sourceId) => store.NeedsExtraction(source, sourceId, TavilyListingSearch.ReextractAfter)));
 builder.Services.AddSingleton<TravelService>();
 builder.Services.AddSingleton(sp => new AnalysisService(store, sp.GetRequiredService<AiCatalog>(), sp.GetRequiredService<IReferenceSearch>(),
     sp.GetRequiredService<TravelService>(), sp.GetRequiredService<ILogger<AnalysisService>>()));

@@ -301,10 +301,10 @@ public static class SourceCatalog
         new("manual", "Importação manual", "viable", "Você cola os dados do anúncio que abriu",
             "Sem acesso automatizado: você cola URL, título, preço e descrição. Sem restrições de termos.", null),
         new("olx", "OLX", "limited", "Busca na web + importação manual",
-            "Busca resultados públicos indexados com Tavily. A cobertura é parcial e pode estar desatualizada; confirme os dados no anúncio.",
+            "Busca anúncios públicos indexados com Tavily e lê a página de cada anúncio (até 8 por execução; cada leitura consome créditos do seu Tavily). Não acessa login nem contorna bloqueios. A cobertura é parcial e pode estar desatualizada: o preço encontrado deve ser confirmado no anúncio.",
             "https://www.olx.com.br/brasil?q={q}"),
         new("facebook-marketplace", "Facebook Marketplace", "limited", "Busca na web + importação manual",
-            "Busca resultados públicos indexados com Tavily; não acessa sua sessão no Facebook. A cobertura é parcial e pode estar desatualizada.",
+            "Busca anúncios públicos indexados com Tavily e lê a página de cada anúncio (até 8 por execução; cada leitura consome créditos do seu Tavily); não acessa sua sessão no Facebook. Muitas páginas exigem login e ficam indisponíveis. A cobertura é parcial: o preço encontrado deve ser confirmado no anúncio.",
             "https://www.facebook.com/marketplace/search/?query={q}"),
     ];
 

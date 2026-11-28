@@ -38,6 +38,8 @@ public static class Ranking
         if (input.ListingPrice is not > 0 || suspicion is not null || costs.Upgrades.Kind == CostKind.Unknown ||
             costs.Total.UnknownParts.Any(p => p.StartsWith("melhoria:", StringComparison.OrdinalIgnoreCase)))
             confidence = Confidence.Low;
+        else if (input.ListingPriceUnconfirmed && confidence == Confidence.High)
+            confidence = Confidence.Medium; // preço indexado não confirmado: nunca confiança alta
 
         return new RankingResult(score, confidence, costs, comparable, components,
             uncertainties.Distinct().ToList(), warnings.Distinct().ToList());
@@ -48,9 +50,11 @@ public static class Ranking
     {
         // Preço zero ou negativo não é preço conhecido (anúncio "a combinar", fictício ou erro de digitação).
         var listing = input.ListingPrice is { } p && p > 0
-            ? (priceSuspicion is null ? Money.Known(p) : Money.Estimated(p))
+            ? (priceSuspicion is null && !input.ListingPriceUnconfirmed ? Money.Known(p) : Money.Estimated(p))
             : Money.Unknown;
         if (listing.Value is null) uncertainties.Add("Preço do anúncio ausente, zero ou inválido.");
+        else if (input.ListingPriceUnconfirmed)
+            uncertainties.Add("Preço encontrado em busca indexada: confirme no anúncio; os custos calculados a partir dele são estimados.");
 
         var unknownParts = new List<string>();
         if (priceSuspicion is not null) unknownParts.Add("preço do anúncio (suspeito)");
@@ -84,7 +88,7 @@ public static class Ranking
         decimal sum = (listing.Value ?? 0) + (upgrades.Value ?? 0) + (travel.Cost.Value ?? 0);
         CostKind totalKind;
         if (listing.Value is null) totalKind = CostKind.Unknown;
-        else if (unknownParts.Count == 0 && upgrades.Kind == CostKind.Known && travel.Cost.Kind == CostKind.Known)
+        else if (unknownParts.Count == 0 && upgrades.Kind == CostKind.Known && travel.Cost.Kind == CostKind.Known && listing.Kind == CostKind.Known)
             totalKind = CostKind.Known;
         else totalKind = CostKind.Estimated;
 

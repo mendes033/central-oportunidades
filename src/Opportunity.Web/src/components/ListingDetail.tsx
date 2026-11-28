@@ -259,9 +259,15 @@ export function ListingDetail({ listing, onUpdated }: { listing: Listing; onUpda
         </div>
         <h2 className="detail__title">{listing.title}</h2>
         <p className="muted">
-          {listing.location ? `${listing.location} · ` : ''}anúncio {formatBRL(listing.price)} · coletado {formatDateTime(listing.collectedAt)} · visto pela
+          {listing.location ? `${listing.location} · ` : ''}anúncio {formatBRL(listing.price)}
+          {listing.indexed && listing.price !== null ? ' (preço encontrado, confirme no anúncio)' : ''} · coletado {formatDateTime(listing.collectedAt)} · visto pela
           primeira vez em {formatDate(listing.firstSeenAt)}
         </p>
+        {listing.irrelevantReason ? (
+          <p className="muted" role="note">
+            Ocultado da lista principal automaticamente: {listing.irrelevantReason} Favoritar, comprar ou descartar mantém sua decisão.
+          </p>
+        ) : null}
         <div className="row wrap">
           <Button
             icon="star"
@@ -311,8 +317,10 @@ export function ListingDetail({ listing, onUpdated }: { listing: Listing; onUpda
       {a ? (
         <AnalysisView listing={listing} a={a} />
       ) : (
-        <Notice tone="info" title="Este anúncio ainda não foi analisado">
-          Sem análise não há pontuação, custo total nem referências. Use “Analisar” para gerar a primeira avaliação.
+        <Notice tone="info" title={listing.analysisOutdated ? 'A análise anterior ficou desatualizada' : 'Este anúncio ainda não foi analisado'}>
+          {listing.analysisOutdated
+            ? 'Os dados do anúncio mudaram depois da última análise, então ela não é exibida nem entra no ranking. Use “Analisar” para gerar a avaliação atual; o histórico continua disponível.'
+            : 'Sem análise não há pontuação, custo total nem referências. Use “Analisar” para gerar a primeira avaliação.'}
         </Notice>
       )}
 
@@ -320,11 +328,21 @@ export function ListingDetail({ listing, onUpdated }: { listing: Listing; onUpda
         <dl className="kv">
           <div>
             <dt>Preço anunciado</dt>
-            <dd>{formatBRL(listing.price)}</dd>
+            <dd>
+              {formatBRL(listing.price)}
+              {listing.indexed ? (
+                <small className="muted">
+                  {listing.price !== null ? ' — preço encontrado na busca na web, confirme no anúncio' : ' — não encontrado na busca na web, confirme no anúncio'}
+                </small>
+              ) : null}
+            </dd>
           </div>
           <div>
             <dt>Localização</dt>
-            <dd>{listing.location ?? 'Desconhecida'}</dd>
+            <dd>
+              {listing.location ?? 'Desconhecida'}
+              {listing.indexed && !listing.location ? <small className="muted"> — não confirmada</small> : null}
+            </dd>
           </div>
           <div>
             <dt>Última vez visto</dt>

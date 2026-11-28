@@ -10,9 +10,11 @@ export type AnalysisProvider = ProviderId | 'none';
 
 export type Condition = 'any' | 'new' | 'used';
 export type RunStatus = 'pending' | 'running' | 'succeeded' | 'partial' | 'failed' | 'interrupted';
-export type SourceRunStatus = 'ok' | 'unavailable' | 'skipped' | 'error';
+/** `partial`: a fonte respondeu, mas parte das páginas dos anúncios não pôde ser lida (bloqueio, remoção, limite). */
+export type SourceRunStatus = 'ok' | 'partial' | 'unavailable' | 'skipped' | 'error';
 export type ListingState = 'new' | 'favorite' | 'discarded' | 'purchased';
-export type ListingFilter = ListingState | 'all';
+/** `irrelevant`: resultados indexados que a Central ocultou da visão principal (outro tipo de item ou região muito fora do raio). */
+export type ListingFilter = ListingState | 'all' | 'irrelevant';
 export type ListingSort = 'rank' | 'price' | 'recent';
 export type Confidence = 'low' | 'medium' | 'high';
 export type RequirementStatus = 'met' | 'unmet' | 'unknown';
@@ -59,6 +61,8 @@ export interface ProfileCounts {
   favorite: number;
   discarded: number;
   purchased: number;
+  /** Ocultados automaticamente por irrelevância; não entram nos demais totais. */
+  irrelevant?: number;
 }
 
 export interface ProfileAi {
@@ -181,6 +185,8 @@ export interface Analysis {
   comparablePrice: ComparablePrice | null;
   suggestedMaxPrice?: number | null;
   uncertainties: string[];
+  /** Motivo quando o preço anunciado parece simbólico/fictício/fora do normal. Suspeita, nunca certeza; null/ausente = sem suspeita. */
+  priceSuspicion?: string | null;
   components: ScoreComponent[];
   warnings: string[];
 }
@@ -201,8 +207,15 @@ export interface Listing {
   firstSeenAt: string;
   lastSeenAt: string;
   state: ListingState;
+  /** Resultado de busca indexada: preço, local e descrição vêm da web e devem ser confirmados no anúncio original. */
+  indexed?: boolean;
+  /** Preenchido quando a Central ocultou o resultado por ser claramente irrelevante (motivo). */
+  irrelevantReason?: string | null;
   priceHistory: PricePoint[];
+  /** Sempre a análise da versão mais recente do anúncio; nunca uma análise de versão anterior. */
   analysis: Analysis | null;
+  /** Há análise antiga (os dados do anúncio mudaram depois): não é exibida nem ranqueada até reanalisar. */
+  analysisOutdated?: boolean;
 }
 
 export interface ImportInput {

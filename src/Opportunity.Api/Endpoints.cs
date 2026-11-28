@@ -65,7 +65,7 @@ public static class Endpoints
         api.MapGet("/profiles/{id:long}/listings", (long id, string? state, string? sort) =>
         {
             Need(store.GetProfile(id));
-            if (state is not null && state is not ("new" or "favorite" or "discarded" or "purchased" or "all"))
+            if (state is not null && state is not ("new" or "favorite" or "discarded" or "purchased" or "all" or "irrelevant"))
                 throw new ApiException(400, "estado_invalido", "Estado de filtro inválido.");
             var s = sort is "price" or "recent" ? sort : "rank";
             return Results.Ok(store.GetListings(id, state, s));
@@ -208,6 +208,7 @@ public static class Importer
         if (sid.Length == 0) sid = SourceIds.FromText(title, b.Location);
         // Preço zero não é preço conhecido ("a combinar", doação): guarda como ausente.
         return new ListingInput(source, sid, url, title, b.Price is 0 ? null : b.Price, b.Location is null ? null : Text.Line(b.Location, 200),
-            b.Description is null ? null : Text.Clean(b.Description, 8000), [], null);
+            // Texto colado nunca começa com os marcadores de resultado indexado (senão a busca poderia sobrescrever a importação manual).
+            b.Description is null ? null : IndexedListing.NeutralizeForManual(Text.Clean(b.Description, 8000)), [], null);
     }
 }

@@ -51,7 +51,8 @@ public static class Prompts
         sb.AppendLine();
         sb.AppendLine($"<<<DADOS NÃO CONFIÁVEIS {boundary}>>>");
         sb.AppendLine($"Título: {Scrub(l.Title, 300)}");
-        sb.AppendLine($"Preço anunciado: {(l.Price is null ? "não informado" : l.Price.Value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture))}");
+        sb.AppendLine($"Preço anunciado: {(l.Price is null ? "não informado" : l.Price.Value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture))}" +
+            (l.Indexed && l.Price is not null ? " (lido por busca indexada; não confirmado)" : ""));
         sb.AppendLine($"Local: {Scrub(l.Location, 200)}");
         sb.AppendLine($"Descrição: {Scrub(l.Description, 6000)}");
         sb.AppendLine($"<<<FIM DOS DADOS NÃO CONFIÁVEIS {boundary}>>>");

@@ -77,7 +77,7 @@ export function ImportPage({ id }: { id: number }) {
           </a>
           <h1>Importar anúncio</h1>
           <p className="muted prose">
-            Nesta versão, OLX e Facebook Marketplace usam importação manual. Abra a busca no navegador, escolha os anúncios e cole os dados para a Central guardar, comparar e avaliar.
+            Além da busca por anúncios públicos indexados, você pode abrir os sites no navegador e importar um anúncio. Confira os dados no anúncio original: a disponibilidade e o preço podem mudar.
           </p>
         </div>
       </header>
@@ -87,7 +87,7 @@ export function ImportPage({ id }: { id: number }) {
           {links.loading && !links.data ? <Skeleton h={56} r={14} /> : null}
           {links.error ? <ErrorState error={links.error} onRetry={links.reload} title="Não foi possível montar os links de busca" /> : null}
           {links.data && links.data.links.length === 0 ? (
-            <Notice tone="info">Nenhuma das fontes deste perfil tem link de busca (modo manual). Cole os dados do anúncio no passo 2.</Notice>
+            <Notice tone="info">Nenhuma das fontes selecionadas tem link de busca. Cole os dados do anúncio no passo 2.</Notice>
           ) : null}
           {links.data && links.data.links.length > 0 ? (
             <ul className="linklist">

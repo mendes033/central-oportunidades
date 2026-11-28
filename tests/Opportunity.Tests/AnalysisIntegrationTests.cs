@@ -208,7 +208,7 @@ public class AnalysisIntegrationTests
         Assert.Single(runs, r => r.Status == "interrupted");
     }
     [Fact]
-    public async Task ManualFallback_IsShownAsManualNotAsExecutionFailure()
+    public async Task MissingSearch_IsReportedAsUnavailable()
     {
         var db = new Database(Path.Combine(Path.GetTempPath(), $"opportunity-test-{Guid.NewGuid():N}.db"));
         db.Migrate();
@@ -220,9 +220,9 @@ public class AnalysisIntegrationTests
         await new RunService(store, analysis, NullLogger<RunService>.Instance).ExecuteAsync(run, CancellationToken.None);
 
         var result = store.ListRuns(profile.Id).Single();
-        Assert.Equal("succeeded", result.Status);
-        Assert.Equal("skipped", result.SourceStatus.Single(s => s.Source == "olx").Status);
-        Assert.Contains("manual", result.SourceStatus.Single(s => s.Source == "olx").Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("partial", result.Status);
+        Assert.Equal("unavailable", result.SourceStatus.Single(s => s.Source == "olx").Status);
+        Assert.Contains("indisponível", result.SourceStatus.Single(s => s.Source == "olx").Message, StringComparison.OrdinalIgnoreCase);
     }
     private sealed class SearchVault : ISecretVault
     {

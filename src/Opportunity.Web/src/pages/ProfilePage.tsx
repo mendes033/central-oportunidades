@@ -4,7 +4,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Icon } from '../components/Icon';
 import { ListingCard } from '../components/ListingCard';
 import { ListingDetail } from '../components/ListingDetail';
-import { profileStatusBadge, RunTimes, SourceStatusList } from '../components/RunInfo';
+import { profileStatusBadge, RunStatusBadge, RunTimes, SourceStatusList } from '../components/RunInfo';
 import { useToast } from '../components/Toast';
 import {
   Badge,
@@ -192,7 +192,7 @@ export function ProfilePage({ id, listingId }: { id: number; listingId: number |
       {active ? (
         <Notice tone="info" role="status" title="Execução em andamento">
           <span className="row">
-            <Spinner /> Avaliando anúncios importados. Esta tela atualiza sozinha a cada 5 segundos.
+            <Spinner /> Processando a execução e avaliando os itens pendentes. Esta tela atualiza sozinha a cada 5 segundos.
           </span>
         </Notice>
       ) : null}
@@ -205,7 +205,12 @@ export function ProfilePage({ id, listingId }: { id: number; listingId: number |
             {profile.ai.provider === 'inherit' ? 'padrão das configurações' : profile.ai.provider}
             {profile.ai.model ? ` (${profile.ai.model})` : ''}
           </p>
-          {profile.lastRun ? <SourceStatusList items={profile.lastRun.sourceStatus} /> : <p className="small muted">Ainda sem execuções.</p>}
+          {profile.lastRun ? (
+            <>
+              <div className="row wrap"><RunStatusBadge run={profile.lastRun} />{profile.lastRun.summary ? <span className="small muted">{profile.lastRun.summary}</span> : null}</div>
+              <SourceStatusList items={profile.lastRun.sourceStatus} />
+            </>
+          ) : <p className="small muted">Ainda sem execuções.</p>}
         </div>
       </section>
 
@@ -249,7 +254,7 @@ export function ProfilePage({ id, listingId }: { id: number; listingId: number |
               }
             >
               {filter === 'all'
-                ? 'Abra a busca no navegador e importe os anúncios que quiser avaliar. A coleta automática não está disponível nessas fontes.'
+                ? 'Execute o perfil para pesquisar anúncios públicos indexados ou importe um anúncio. A busca pode não incluir todos os resultados e os dados podem estar desatualizados.'
                 : 'Os estados são independentes por perfil. Troque o filtro para ver outros anúncios.'}
             </EmptyState>
           ) : (

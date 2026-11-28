@@ -14,9 +14,9 @@ export const RUN_LABEL: Record<RunStatus, string> = {
 const RUN_TONE: Record<RunStatus, Tone> = { pending: 'info', running: 'info', succeeded: 'ok', partial: 'warn', failed: 'bad', interrupted: 'warn' };
 
 export const SOURCE_LABEL: Record<SourceRunStatus, string> = {
-  ok: 'ok',
+  ok: 'pesquisada',
   unavailable: 'indisponível',
-  skipped: 'modo manual',
+  skipped: 'não pesquisada',
   error: 'com erro',
 };
 const SOURCE_TONE: Record<SourceRunStatus, Tone> = { ok: 'ok', unavailable: 'bad', skipped: 'neutral', error: 'bad' };
@@ -46,9 +46,9 @@ export function SourceStatusList({ items }: { items: SourceStatus[] }) {
       {items.map((s) => (
         <li key={s.source} className={isSourceProblem(s) ? 'srcstat__item is-problem' : 'srcstat__item'}>
           <Badge tone={SOURCE_TONE[s.status]} icon={isSourceProblem(s) ? 'alert' : s.status === 'ok' ? 'check' : 'dot'}>
-            {sourceLabel(s.source)}: {SOURCE_LABEL[s.status]}
+            {sourceLabel(s.source)}: {s.source === 'manual' && s.status === 'ok' ? 'disponível' : SOURCE_LABEL[s.status]}
           </Badge>
-          {s.status !== 'ok' && s.message ? <span className="small muted">{s.message}</span> : null}
+          {s.message ? <span className="small muted">{s.message}</span> : null}
         </li>
       ))}
     </ul>

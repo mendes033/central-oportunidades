@@ -246,7 +246,11 @@ public sealed class AnalysisService
 public sealed class RunService
 {
     readonly Store _store; readonly AnalysisService _analysis; readonly ILogger<RunService> _log;
-    public RunService(Store store, AnalysisService analysis, ILogger<RunService> log) { _store = store; _analysis = analysis; _log = log; }
+    readonly IListingSearch? _listingSearch;
+    public RunService(Store store, AnalysisService analysis, ILogger<RunService> log, IListingSearch? listingSearch = null)
+    {
+        _store = store; _analysis = analysis; _log = log; _listingSearch = listingSearch;
+    }
 
     public async Task ExecuteAsync(RunRow run, CancellationToken ct)
     {
@@ -261,7 +265,38 @@ public sealed class RunService
             {
                 if (s == "manual") sources.Add(new(s, "ok", "Importação manual: novos anúncios entram quando você os importa."));
                 else if (SourceCatalog.Find(s) is { } info)
-                    sources.Add(new(s, "skipped", $"{info.Label}: modo manual. Abra a busca no navegador e importe os anúncios escolhidos."));
+                {
+                    if (run.Kind is "import" or "reanalysis")
+                    {
+                        sources.Add(new(s, "skipped", $"{info.Label}: execução apenas para análise; não pesquisou novos anúncios."));
+                    }
+                    else if (_listingSearch is null)
+                    {
+                        sources.Add(new(s, "unavailable", $"{info.Label}: pesquisa indexada indisponível."));
+                    }
+                    else
+                    {
+                        try
+                        {
+                            var found = await _listingSearch.FindAsync(s, profile, ct);
+                            if (found.Error is not null)
+                            {
+                                sources.Add(new(s, "error", $"{info.Label}: {found.Error}"));
+                            }
+                            else
+                            {
+                                foreach (var candidate in found.Listings) _store.UpsertListing(profile.Id, candidate, preserveExisting: true);
+                                sources.Add(new(s, "ok", $"{info.Label}: {found.Listings.Count} anúncio(s) indexado(s) encontrado(s). Cobertura parcial; confirme disponibilidade, preço e localização no original."));
+                            }
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                        catch (Exception ex)
+                        {
+                            _log.LogWarning(ex, "Falha na busca indexada de {Source}", s);
+                            sources.Add(new(s, "error", $"{info.Label}: falha na pesquisa indexada."));
+                        }
+                    }
+                }
                 else sources.Add(new(s, "unavailable", "Fonte desconhecida."));
             }
 

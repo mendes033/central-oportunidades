@@ -54,6 +54,8 @@ builder.Services.AddSingleton<IGeocoder, NominatimGeocoder>();
 builder.Services.AddSingleton<IRouteService, OsrmRouteService>();
 builder.Services.AddSingleton<IReferenceSearch>(sp => new TavilyReferenceSearch(
     sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<ISecretVault>(), () => store.GetSettings().Search.Provider));
+builder.Services.AddSingleton<IListingSearch>(sp => new TavilyListingSearch(
+    sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<ISecretVault>(), () => store.GetSettings().Search.Provider));
 builder.Services.AddSingleton<TravelService>();
 builder.Services.AddSingleton(sp => new AnalysisService(store, sp.GetRequiredService<AiCatalog>(), sp.GetRequiredService<IReferenceSearch>(),
     sp.GetRequiredService<TravelService>(), sp.GetRequiredService<ILogger<AnalysisService>>()));

@@ -300,11 +300,11 @@ public static class SourceCatalog
     [
         new("manual", "Importação manual", "viable", "Você cola os dados do anúncio que abriu",
             "Sem acesso automatizado: você cola URL, título, preço e descrição. Sem restrições de termos.", null),
-        new("olx", "OLX", "limited", "Link de busca + importação manual",
-            "A coleta automática para o Brasil não foi validada. O app monta o link para você abrir no navegador e importar o que escolher.",
+        new("olx", "OLX", "limited", "Busca na web + importação manual",
+            "Busca resultados públicos indexados com Tavily. A cobertura é parcial e pode estar desatualizada; confirme os dados no anúncio.",
             "https://www.olx.com.br/brasil?q={q}"),
-        new("facebook-marketplace", "Facebook Marketplace", "limited", "Link de busca + importação manual",
-            "Termos proíbem coleta automatizada e não há API de leitura. O app só monta o link de busca para você abrir logado no seu navegador e importar o que escolher.",
+        new("facebook-marketplace", "Facebook Marketplace", "limited", "Busca na web + importação manual",
+            "Busca resultados públicos indexados com Tavily; não acessa sua sessão no Facebook. A cobertura é parcial e pode estar desatualizada.",
             "https://www.facebook.com/marketplace/search/?query={q}"),
     ];
 

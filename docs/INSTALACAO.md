@@ -23,25 +23,25 @@ Cada requisito não atendido gera uma mensagem acionável (todos os problemas s�
 Recomendado: **baixar, revisar e só então executar**, fixando uma tag ou commit. Não faça `iwr ... | iex`.
 
 ```powershell
-iwr -useb https://raw.githubusercontent.com/mendes033/central-oportunidades/v0.1.0/install/install.ps1 -OutFile install.ps1
+iwr -useb https://raw.githubusercontent.com/mendes033/central-oportunidades/v0.1.1/install/install.ps1 -OutFile install.ps1
 notepad install.ps1        # revise o script antes de executar
-./install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.0
+./install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.1
 ```
 
 Em uma linha (o mesmo, sem a etapa de revisão; **o `-Repo` é obrigatório**, o script não adivinha de onde veio):
 
 ```powershell
-iwr -useb https://raw.githubusercontent.com/mendes033/central-oportunidades/v0.1.0/install/install.ps1 -OutFile install.ps1; ./install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.0
+iwr -useb https://raw.githubusercontent.com/mendes033/central-oportunidades/v0.1.1/install/install.ps1 -OutFile install.ps1; ./install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.1
 ```
 
-Se a política de execução bloquear o script: `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.0` (vale só para aquele processo).
+Se a política de execução bloquear o script: `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.1` (vale só para aquele processo).
 
 Para ver o que seria feito sem alterar nada: acrescente `-WhatIf`.
 
 ### O que o instalador faz
 
 1. Confere os pré-requisitos.
-2. Resolve a release (`-Version latest` consulta `api.github.com`; prefira uma tag fixa) e baixa, por HTTPS, o asset `central-oportunidades-win-x64-<versão>.zip` e o `SHA256SUMS.txt`. Convenção: tag `v0.1.0`, asset `...-0.1.0.zip`.
+2. Resolve a release (`-Version latest` consulta `api.github.com`; prefira uma tag fixa) e baixa, por HTTPS, o asset `central-oportunidades-win-x64-<versão>.zip` e o `SHA256SUMS.txt`. Convenção: tag `v0.1.1`, asset `...-0.1.1.zip`.
 3. **Verifica o SHA256 do zip contra o `SHA256SUMS.txt`**; se diferir (ou se o arquivo não estiver listado), aborta com código 3 **antes de extrair**. `-Sha256 <hash>` permite conferir também contra um hash obtido por outro canal.
 4. Extrai em pasta de staging com proteção contra zip-slip (entrada que sai da pasta de destino aborta tudo) e limite de 2 GB descompactado.
 5. Para o app (se estiver rodando), faz backup do banco (se existir), troca os binários e preserva os dados.
@@ -68,7 +68,7 @@ O app é iniciado com `--data-dir <pasta de dados> --port <porta>` e escuta **so
 ./install.ps1 -Action Status                  # instalado? tarefa? processo? health check? (exit 0 só se saudável)
 ./install.ps1 -Action Stop
 ./install.ps1 -Action Start
-./install.ps1 -Action Update -Version v0.1.0   # backup do banco + troca + health check + rollback se falhar
+./install.ps1 -Action Update -Version v0.1.1   # backup do banco + troca + health check + rollback se falhar
 ./install.ps1 -Action Update -Force           # reinstala a mesma versão
 ./install.ps1 -Action Uninstall               # remove tarefa, atalho e binários; PRESERVA os dados (pergunta, padrão Não)
 ./install.ps1 -Action Uninstall -RemoveData   # remove também os dados do usuário (irreversível)
@@ -84,10 +84,10 @@ Códigos de saída: 0 sucesso; 1 erro geral; 2 requisitos não atendidos; 3 falh
 ## Gerar a release (mantenedor)
 
 ```powershell
-./scripts/build-release.ps1 -Version 0.1.0
+./scripts/build-release.ps1 -Version 0.1.1
 ```
 
-Executa `npm ci` + `npm run build` em `src/Opportunity.Web`, `dotnet publish -c Release -r win-x64 --self-contained` de `src/Opportunity.Api`, copia `dist` para `wwwroot`, gera `artifacts/release/central-oportunidades-win-x64-0.1.0.zip` e `SHA256SUMS.txt`. **Não publica nada.** O envio ao GitHub é manual (`gh release create v0.1.0 <zip> <sums> --repo mendes033/central-oportunidades`), depois de revisar os artefatos. Requer `dotnet` (SDK 8) e `npm` no PATH.
+Executa `npm ci` + `npm run build` em `src/Opportunity.Web`, `dotnet publish -c Release -r win-x64 --self-contained` de `src/Opportunity.Api`, copia `dist` para `wwwroot`, gera `artifacts/release/central-oportunidades-win-x64-0.1.1.zip` e `SHA256SUMS.txt`. **Não publica nada.** O envio ao GitHub é manual (`gh release create v0.1.1 <zip> <sums> --repo mendes033/central-oportunidades`), depois de revisar os artefatos. Requer `dotnet` (SDK 8) e `npm` no PATH.
 
 ## Credenciais, custos e limitações
 

@@ -281,7 +281,7 @@ public sealed class Store
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{i.Title}|{i.Price}|{i.Location}|{i.Description}"))).ToLowerInvariant();
 
     /// <summary>Deduplica por (fonte, id). Guarda cada versão distinta do anúncio e o histórico de preço. Associa ao perfil.</summary>
-    public UpsertResult UpsertListing(long profileId, ListingInput i)
+    public UpsertResult UpsertListing(long profileId, ListingInput i, bool preserveExisting = false)
     {
         using var c = _db.Open();
         return c.Tx(() =>
@@ -302,7 +302,7 @@ public sealed class Store
             var hash = HashOf(i);
             var last = c.Query("SELECT id, content_hash, price FROM listing_versions WHERE listing_id=$l ORDER BY id DESC LIMIT 1",
                 r => (Id: r.Lng("id"), Hash: r.Str("content_hash")!, Price: r.Dec("price")), ("$l", lid)).FirstOrDefault();
-            bool changed = last.Hash is null || last.Hash != hash;
+            bool changed = last.Hash is null || (!preserveExisting && last.Hash != hash);
             long versionId = last.Hash is null ? 0 : last.Id;
             bool priceChanged = false;
             if (changed)

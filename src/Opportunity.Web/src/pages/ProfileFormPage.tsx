@@ -249,7 +249,7 @@ export function ProfileFormPage({ id }: { id: number | null }) {
       </header>
 
       <form ref={formRef} className="formgrid" onSubmit={(e) => void submit(e)} noValidate>
-        <Section title="O que você procura" icon="search" className="span-2">
+        <Section title="O que você procura" icon="search">
           <div className="fields fields--2">
             <Field id="pf-name" label="Nome do perfil" error={errors.name} className="span-2">
               <span data-field="name" className="contents">
@@ -261,7 +261,7 @@ export function ProfileFormPage({ id }: { id: number | null }) {
                 <textarea id="pf-desc" rows={4} value={draft.description} aria-invalid={!!errors.description} aria-describedby={describedBy('pf-desc', 'h', errors.description)} onChange={(e) => patch((d) => ({ ...d, description: e.target.value }))} />
               </span>
             </Field>
-            <Field id="pf-kw" label="Palavras-chave" hint="Separe por vírgula. Usadas nos links de busca e nas referências.">
+            <Field id="pf-kw" label="Palavras-chave" hint="Separe por vírgula. Usadas para pesquisar anúncios, links de busca e referências.">
               <input id="pf-kw" type="text" value={kw} aria-describedby="pf-kw-hint" onChange={(e) => { setKw(e.target.value); setDirty(true); }} placeholder="notebook, i7, 16gb" />
             </Field>
             <Field id="pf-cond" label="Condição">
@@ -306,7 +306,7 @@ export function ProfileFormPage({ id }: { id: number | null }) {
                 <input id="pf-radius" type="number" inputMode="numeric" min={0} value={draft.params.radiusKm ?? ''} aria-invalid={!!errors.radiusKm} aria-describedby={describedBy('pf-radius', null, errors.radiusKm)} onChange={(e) => setParams({ radiusKm: numOrNull(e.target.value) })} />
               </span>
             </Field>
-            <p className="muted small span-2">Nas fontes em modo manual, aplique preço, distância e condição direto no site; a Central só avalia o que você importar.</p>
+            <p className="muted small span-2">A pesquisa de anúncios indexados pode não trazer todos os preços ou localizações. Confira os filtros e a disponibilidade no anúncio original.</p>
             <div className="span-2 stack-sm">
               <strong className="fieldlabel">Origem do deslocamento</strong>
               <OriginPicker idPrefix="pf-origin" value={draft.origin} onChange={(o) => patch((d) => ({ ...d, origin: o }))} inheritLabel={inheritLabel} />

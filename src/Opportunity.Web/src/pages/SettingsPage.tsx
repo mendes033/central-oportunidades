@@ -11,7 +11,7 @@ import { OriginPicker } from './ProfileFormPage';
 const SECRETS: Array<{ name: SecretName; label: string; hint: string }> = [
   { name: 'openai', label: 'API OpenAI', hint: 'Usada quando o provedor de IA é "API OpenAI".' },
   { name: 'anthropic', label: 'API Anthropic', hint: 'Usada quando o provedor de IA é "API Anthropic".' },
-  { name: 'search', label: 'Pesquisa de referências (Tavily)', hint: 'Necessária para buscar preços de referência na web.' },
+  { name: 'search', label: 'Pesquisa na web (Tavily)', hint: 'Necessária para pesquisar anúncios públicos indexados e preços de referência.' },
 ];
 
 function toInput(s: Settings): SettingsInput {
@@ -240,7 +240,7 @@ export function SettingsPage() {
           ) : null}
         </Section>
 
-        <Section title="Pesquisa de referências" icon="search" hint="Preços de comparação vêm de uma busca na web. Sem ela, o componente de preço fica neutro.">
+        <Section title="Pesquisa na web" icon="search" hint="A pesquisa busca anúncios públicos indexados e preços de referência. A cobertura é limitada e os dados podem estar desatualizados; sem pesquisa, o preço comparativo fica neutro.">
           <Field id="st-search" label="Serviço de pesquisa">
             <select id="st-search" value={draft.search.provider} onChange={(e) => patch((d) => ({ ...d, search: { provider: e.target.value as SettingsInput['search']['provider'] } }))}>
               <option value="none">Desativada</option>
@@ -249,7 +249,7 @@ export function SettingsPage() {
           </Field>
           {draft.search.provider === 'tavily' && !secrets.search ? (
             <Notice tone="warn" title="Chave ausente">
-              Guarde a chave do Tavily em "Credenciais" abaixo; sem ela a pesquisa não funciona.
+              Guarde a chave do Tavily em "Credenciais" abaixo; sem ela a pesquisa de anúncios e referências não funciona.
             </Notice>
           ) : null}
         </Section>

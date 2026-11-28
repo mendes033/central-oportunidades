@@ -255,7 +255,7 @@ public sealed class RunService
     public async Task ExecuteAsync(RunRow run, CancellationToken ct)
     {
         var sources = new List<SourceStatusDto>();
-        int ok = 0, failed = 0;
+        int ok = 0, failed = 0, aiFailed = 0;
         try
         {
             var profile = _store.GetProfile(run.ProfileId);
@@ -303,12 +303,27 @@ public sealed class RunService
             foreach (var listingId in _store.ListingsNeedingAnalysis(run.ProfileId))
             {
                 ct.ThrowIfCancellationRequested();
-                try { await _analysis.AnalyzeAsync(run.ProfileId, listingId, ct, reuseAiFacts: true); ok++; }
+                try
+                {
+                    var result = await _analysis.AnalyzeAsync(run.ProfileId, listingId, ct, reuseAiFacts: true);
+                    if (result is null)
+                    {
+                        failed++;
+                        continue;
+                    }
+                    ok++;
+                    if (result.Warnings.Any(w => w.StartsWith("IA (", StringComparison.Ordinal) ||
+                        w.StartsWith("Resposta da IA descartada:", StringComparison.Ordinal) ||
+                        w.StartsWith("Provedor de IA desconhecido:", StringComparison.Ordinal)))
+                        aiFailed++;
+                }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception ex) { failed++; _log.LogWarning(ex, "Falha ao analisar anúncio {Listing}", listingId); }
             }
-            bool partial = failed > 0 || sources.Any(s => s.Status is "error" or "unavailable");
-            var summary = $"{ok} anúncio(s) analisado(s)" + (failed > 0 ? $", {failed} com falha" : "") + ".";
+            bool partial = failed > 0 || aiFailed > 0 || sources.Any(s => s.Status is "error" or "unavailable");
+            var summary = $"{ok} resultado(s) salvo(s)" +
+                (aiFailed > 0 ? $", {aiFailed} com análise parcial por falha de IA" : "") +
+                (failed > 0 ? $", {failed} com falha ao analisar" : "") + ".";
             _store.CompleteRun(run.Id, partial ? "partial" : "succeeded", summary, sources);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

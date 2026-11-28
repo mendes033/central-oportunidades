@@ -341,4 +341,36 @@ public class AnalysisIntegrationTests
         Assert.Equal(2300m, result.ComparablePrice!.Median);
         Assert.DoesNotContain(result.References, r => r.Url.EndsWith("/d"));
     }
+
+    private sealed class FailingAi(bool malformed) : IAiProvider
+    {
+        public string Id => "codex-cli";
+        public Task<AiResult> CompleteAsync(AiRequest req, CancellationToken ct) =>
+            Task.FromResult(malformed ? new AiResult("não é JSON", null) : new AiResult(null, "HTTP 429: limite"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunWithAiFailureIsPartialButKeepsSavedAnalysis(bool malformed)
+    {
+        var db = new Database(Path.Combine(Path.GetTempPath(), $"opportunity-test-{Guid.NewGuid():N}.db"));
+        db.Migrate();
+        var store = new Store(db);
+        var profile = store.CreateProfile(new ProfileDto { Name = "PC", Ai = new AiSelectionDto("codex-cli", null) });
+        var listing = store.UpsertListing(profile.Id, new ListingInput("manual", "1", null, "PC", 3000, null, null, [], null));
+        store.EnqueueRun(profile.Id, "import");
+        var run = store.ClaimNextPending()!;
+        var analysis = new AnalysisService(store, null!, new EmptySearch(), new TravelService(new EmptyGeo(), new EmptyRoute()),
+            NullLogger<AnalysisService>.Instance, _ => new FailingAi(malformed));
+
+        await new RunService(store, analysis, NullLogger<RunService>.Instance).ExecuteAsync(run, CancellationToken.None);
+
+        var completed = Assert.Single(store.ListRuns(profile.Id));
+        Assert.Equal("partial", completed.Status);
+        Assert.Contains("1 com análise parcial por falha de IA", completed.Summary);
+        var saved = Assert.Single(store.ListAnalyses(profile.Id, listing.ListingId));
+        Assert.Contains(saved.Warnings, w => malformed ? w.StartsWith("Resposta da IA descartada:") : w.StartsWith("IA (codex-cli) falhou:"));
+        Assert.Equal(3000, saved.Costs.Listing.Value);
+    }
 }

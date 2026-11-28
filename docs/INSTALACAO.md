@@ -23,25 +23,25 @@ Cada requisito não atendido gera uma mensagem acionável (todos os problemas s�
 Recomendado: **baixar, revisar e só então executar**, fixando uma tag ou commit. Não faça `iwr ... | iex`.
 
 ```powershell
-iwr -useb https://raw.githubusercontent.com/mendes033/central-oportunidades/v0.1.2/install/install.ps1 -OutFile install.ps1
+iwr -useb https://raw.githubusercontent.com/mendes033/central-oportunidades/v0.1.3/install/install.ps1 -OutFile install.ps1
 notepad install.ps1        # revise o script antes de executar
-./install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.2
+./install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.3
 ```
 
 Em uma linha (o mesmo, sem a etapa de revisão; **o `-Repo` é obrigatório**, o script não adivinha de onde veio):
 
 ```powershell
-iwr -useb https://raw.githubusercontent.com/mendes033/central-oportunidades/v0.1.2/install/install.ps1 -OutFile install.ps1; ./install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.2
+iwr -useb https://raw.githubusercontent.com/mendes033/central-oportunidades/v0.1.3/install/install.ps1 -OutFile install.ps1; ./install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.3
 ```
 
-Se a política de execução bloquear o script: `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.2` (vale só para aquele processo).
+Se a política de execução bloquear o script: `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.3` (vale só para aquele processo).
 
 Para ver o que seria feito sem alterar nada: acrescente `-WhatIf`.
 
 ### O que o instalador faz
 
 1. Confere os pré-requisitos.
-2. Resolve a release (`-Version latest` consulta `api.github.com`; prefira uma tag fixa) e baixa, por HTTPS, o asset `central-oportunidades-win-x64-<versão>.zip` e o `SHA256SUMS.txt`. Convenção: tag `v0.1.2`, asset `...-0.1.2.zip`.
+2. Resolve a release (`-Version latest` consulta `api.github.com`; prefira uma tag fixa) e baixa, por HTTPS, o asset `central-oportunidades-win-x64-<versão>.zip` e o `SHA256SUMS.txt`. Convenção: tag `v0.1.3`, asset `...-0.1.3.zip`.
 3. **Verifica o SHA256 do zip contra o `SHA256SUMS.txt`**; se diferir (ou se o arquivo não estiver listado), aborta com código 3 **antes de extrair**. `-Sha256 <hash>` permite conferir também contra um hash obtido por outro canal.
 4. Extrai em pasta de staging com proteção contra zip-slip (entrada que sai da pasta de destino aborta tudo) e limite de 2 GB descompactado.
 5. Para o app (se estiver rodando), faz backup do banco (se existir), troca os binários e preserva os dados.
@@ -68,7 +68,7 @@ O app é iniciado com `--data-dir <pasta de dados> --port <porta>` e escuta **so
 ./install.ps1 -Action Status                  # instalado? tarefa? processo? health check? (exit 0 só se saudável)
 ./install.ps1 -Action Stop
 ./install.ps1 -Action Start
-./install.ps1 -Action Update -Version v0.1.2   # backup do banco + troca + health check + rollback se falhar
+./install.ps1 -Action Update -Version v0.1.3   # backup do banco + troca + health check + rollback se falhar
 ./install.ps1 -Action Update -Force           # reinstala a mesma versão
 ./install.ps1 -Action Uninstall               # remove tarefa, atalho e binários; PRESERVA os dados (pergunta, padrão Não)
 ./install.ps1 -Action Uninstall -RemoveData   # remove também os dados do usuário (irreversível)
@@ -84,10 +84,10 @@ Códigos de saída: 0 sucesso; 1 erro geral; 2 requisitos não atendidos; 3 falh
 ## Gerar a release (mantenedor)
 
 ```powershell
-./scripts/build-release.ps1 -Version 0.1.2
+./scripts/build-release.ps1 -Version 0.1.3
 ```
 
-Executa `npm ci` + `npm run build` em `src/Opportunity.Web`, `dotnet publish -c Release -r win-x64 --self-contained` de `src/Opportunity.Api`, copia `dist` para `wwwroot`, gera `artifacts/release/central-oportunidades-win-x64-0.1.2.zip` e `SHA256SUMS.txt`. **Não publica nada.** O envio ao GitHub é manual (`gh release create v0.1.2 <zip> <sums> --repo mendes033/central-oportunidades`), depois de revisar os artefatos. Requer `dotnet` (SDK 8) e `npm` no PATH.
+Executa `npm ci` + `npm run build` em `src/Opportunity.Web`, `dotnet publish -c Release -r win-x64 --self-contained` de `src/Opportunity.Api`, copia `dist` para `wwwroot`, gera `artifacts/release/central-oportunidades-win-x64-0.1.3.zip` e `SHA256SUMS.txt`. **Não publica nada.** O envio ao GitHub é manual (`gh release create v0.1.3 <zip> <sums> --repo mendes033/central-oportunidades`), depois de revisar os artefatos. Requer `dotnet` (SDK 8) e `npm` no PATH.
 
 ## Credenciais, custos e limitações
 
@@ -106,3 +106,21 @@ Executa `npm ci` + `npm run build` em `src/Opportunity.Web`, `dotnet publish -c 
 - O início por logon real, o rollback após falha de saúde, sistemas ARM64 e políticas corporativas restritivas não foram exercitados.
 - As quatro integrações de IA foram verificadas por testes simulados; Codex CLI e rotas também foram testados ao vivo. O Claude CLI estava limitado por cota e as APIs não foram testadas com chaves reais.
 - O binário não é assinado digitalmente; SmartScreen ou antivírus podem alertar.
+
+## Acesso opcional pelo Wi-Fi
+
+O serviço normalmente aceita conexões apenas no próprio computador. Para ativar acesso na rede local, crie o arquivo `lan.json` na pasta de dados `%LOCALAPPDATA%\CentralOportunidades\data`, substituindo o endereço pelo IPv4 privado atual do PC:
+
+```json
+{
+  "Lan": {
+    "Enabled": true,
+    "Address": "192.168.3.9",
+    "Port": 47832
+  }
+}
+```
+
+Reinicie o serviço. Na primeira inicialização, ele gera `lan-password.txt` e `lan-<ip>.pfx` na mesma pasta, com acesso restrito ao usuário Windows atual. Abra `https://<ip-do-pc>:47832` no celular conectado à mesma rede e digite a senha do arquivo. O certificado é autossinado: o navegador mostrará um aviso de certificado não confiável e exige confirmação para prosseguir; confirme que o endereço é o do seu PC. A senha e o certificado são privados. A sessão não persiste quando o serviço reinicia.
+
+O firewall do Windows precisa permitir entrada na porta configurada, somente em redes confiáveis; a alteração pode exigir permissão administrativa. A rede e o roteador devem permitir comunicação entre os dispositivos (algumas redes de convidados os isolam). Se o endereço do PC mudar, atualize `lan.json` e reinicie. Se o endereço não estiver disponível ou a porta estiver ocupada no início, o serviço continua apenas em `127.0.0.1`; uma alteração de porta por outro processo durante a inicialização ainda pode impedir o início. Para desligar o acesso LAN, defina `Enabled` como `false` e reinicie. Não encaminhe essa porta para a internet.

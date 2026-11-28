@@ -18,10 +18,31 @@ var dataDir = builder.Configuration["DataDir"]
 Directory.CreateDirectory(dataDir);
 int port = int.TryParse(builder.Configuration["Port"], out var p) && p is > 0 and < 65536 ? p : 47831;
 
-// Escuta somente em loopback: o serviço nunca é exposto à rede local.
+// A rede local é opt-in. O arquivo reside na pasta de dados e sobrevive a atualizações.
+builder.Configuration.AddJsonFile(Path.Combine(dataDir, "lan.json"), optional: true, reloadOnChange: false);
+LanAccess? lan = null;
+if (builder.Configuration.GetValue<bool>("Lan:Enabled"))
+{
+    var lanPort = builder.Configuration.GetValue<int?>("Lan:Port") ?? 47832;
+    var lanAddress = builder.Configuration["Lan:Address"] ?? "";
+    if (lanPort != port && IPAddress.TryParse(lanAddress, out var parsedAddress) &&
+        LanAccess.IsPrivateAddress(parsedAddress) && LanAccess.IsAddressAvailable(parsedAddress) &&
+        LanAccess.IsPortAvailable(parsedAddress, lanPort))
+    {
+        try { lan = LanAccess.Create(dataDir, lanAddress, lanPort); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
+        { Console.Error.WriteLine("Acesso LAN indisponível; a Central permanece acessível no próprio computador."); }
+    }
+    else
+    {
+        Console.Error.WriteLine("Endereço ou porta LAN indisponível; a Central permanece acessível no próprio computador.");
+    }
+}
+
 builder.WebHost.ConfigureKestrel(o =>
 {
     o.Listen(IPAddress.Loopback, port);
+    if (lan is not null) o.Listen(lan.Address, lan.Port, endpoint => endpoint.UseHttps(lan.Certificate));
     o.Limits.MaxRequestBodySize = 1_000_000;
     o.AddServerHeader = false;
 });
@@ -64,7 +85,9 @@ if (builder.Configuration["DisableScheduler"] != "true") builder.Services.AddHos
 
 var app = builder.Build();
 
-app.UseMiddleware<LocalOnlyMiddleware>();
+app.Use((HttpContext context, RequestDelegate next) =>
+    lan is not null && lan.IsLanRequest(context) ? lan.HandleAsync(context, next) : next(context));
+app.UseWhen(context => lan is null || !lan.IsLanRequest(context), branch => branch.UseMiddleware<LocalOnlyMiddleware>());
 app.UseMiddleware<ErrorMiddleware>();
 app.UseDefaultFiles();
 app.UseStaticFiles();

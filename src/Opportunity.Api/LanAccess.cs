@@ -15,9 +15,15 @@ public sealed class LanAccess
 {
     const string CookieName = "central_lan";
     const string LoginPath = "/_lan/login";
-    readonly byte[] _passwordHash;
-    readonly byte[] _sessionHash;
-    readonly string _session;
+    const int MinPasswordLength = 8;
+    const int MaxPasswordLength = 128;
+    const int MaxPasswordFileBytes = 1024;
+    readonly string _passwordPath;
+    readonly object _sessionLock = new();
+    // Sessão atrelada à senha vigente: trocar lan-password.txt rotaciona a sessão e invalida as anteriores.
+    byte[] _activePasswordHash;
+    string _session;
+    byte[] _sessionHash;
     readonly ConcurrentDictionary<string, AttemptWindow> _attempts = new();
     readonly object _globalLock = new();
     DateTimeOffset _globalWindow = DateTimeOffset.UtcNow;
@@ -33,14 +39,54 @@ public sealed class LanAccess
     public int Port { get; }
     public X509Certificate2 Certificate { get; }
 
-    LanAccess(IPAddress address, int port, X509Certificate2 certificate, string password)
+    LanAccess(IPAddress address, int port, X509Certificate2 certificate, string passwordPath, byte[] passwordHash)
     {
         Address = address;
         Port = port;
         Certificate = certificate;
-        _passwordHash = SHA256.HashData(Encoding.UTF8.GetBytes(password));
-        _session = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        _sessionHash = SHA256.HashData(Encoding.UTF8.GetBytes(_session));
+        _passwordPath = passwordPath;
+        _activePasswordHash = passwordHash;
+        (_session, _sessionHash) = NewSession();
+    }
+
+    static (string Token, byte[] Hash) NewSession()
+    {
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        return (token, SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+    }
+
+    /// <summary>Lê e valida a senha do arquivo a cada uso. Nunca expõe o conteúdo; qualquer falha nega acesso.</summary>
+    static bool TryReadPasswordHash(string path, out byte[] hash)
+    {
+        hash = Array.Empty<byte>();
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (stream.Length > MaxPasswordFileBytes) return false;
+            using var reader = new StreamReader(stream, new UTF8Encoding(false, true), true);
+            var secret = reader.ReadToEnd().Trim();
+            if (secret.Length is < MinPasswordLength or > MaxPasswordLength) return false;
+            hash = SHA256.HashData(Encoding.UTF8.GetBytes(secret));
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Se a senha vigente mudou, descarta a sessão anterior. Retorna a sessão atual.</summary>
+    (string Token, byte[] Hash) CurrentSession(byte[] passwordHash)
+    {
+        lock (_sessionLock)
+        {
+            if (!CryptographicOperations.FixedTimeEquals(passwordHash, _activePasswordHash))
+            {
+                _activePasswordHash = passwordHash;
+                (_session, _sessionHash) = NewSession();
+            }
+            return (_session, _sessionHash);
+        }
     }
 
     public static bool IsPrivateAddress(IPAddress address)
@@ -83,8 +129,8 @@ public sealed class LanAccess
             File.WriteAllText(passwordPath, password, new UTF8Encoding(false));
         }
         RestrictFile(passwordPath);
-        var secret = File.ReadAllText(passwordPath).Trim();
-        if (secret.Length < 32) throw new InvalidOperationException("Senha LAN deve ter pelo menos 32 caracteres.");
+        if (!TryReadPasswordHash(passwordPath, out var passwordHash))
+            throw new InvalidOperationException($"Senha LAN deve ter entre {MinPasswordLength} e {MaxPasswordLength} caracteres.");
 
         // Certificado distinto por IP; o navegador precisa aceitar o certificado autossinado.
         var certPath = Path.Combine(dataDir, $"lan-{address.ToString().Replace('.', '-')}.pfx");
@@ -107,7 +153,7 @@ public sealed class LanAccess
         var loaded = new X509Certificate2(File.ReadAllBytes(certPath), (string?)null, keyFlags);
         if (!loaded.HasPrivateKey || loaded.NotAfter.ToUniversalTime() <= DateTime.UtcNow)
             throw new InvalidOperationException("Certificado LAN inválido ou expirado; renove o arquivo protegido.");
-        return new LanAccess(address, port, loaded, secret);
+        return new LanAccess(address, port, loaded, passwordPath, passwordHash);
     }
 
     static void RestrictFile(string path)
@@ -188,20 +234,24 @@ public sealed class LanAccess
                 return;
             }
             var form = await request.ReadFormAsync(context.RequestAborted);
-            if (!MatchesHash(form["password"].ToString(), _passwordHash))
+            // Senha relida a cada tentativa; arquivo ausente/ilegível/inválido nega acesso.
+            if (!TryReadPasswordHash(_passwordPath, out var passwordHash) || !MatchesHash(form["password"].ToString(), passwordHash))
             {
                 context.Response.StatusCode = 401;
                 await ShowLogin(context, "Senha inválida ou limite de tentativas atingido.");
                 return;
             }
-            context.Response.Cookies.Append(CookieName, _session, new CookieOptions
+            var session = CurrentSession(passwordHash).Token;
+            context.Response.Cookies.Append(CookieName, session, new CookieOptions
             {
                 HttpOnly = true, Secure = true, SameSite = SameSiteMode.Strict, IsEssential = true, Path = "/"
             });
             context.Response.Redirect("/");
             return;
         }
-        if (!MatchesHash(request.Cookies[CookieName], _sessionHash))
+        // Falha ao ler/validar a senha vigente também nega a sessão (fail closed).
+        if (!TryReadPasswordHash(_passwordPath, out var currentPassword)
+            || !MatchesHash(request.Cookies[CookieName], CurrentSession(currentPassword).Hash))
         {
             if (HttpMethods.IsGet(request.Method) && !request.Path.StartsWithSegments("/api"))
             {

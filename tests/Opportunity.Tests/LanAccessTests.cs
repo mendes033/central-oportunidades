@@ -1,6 +1,10 @@
 using System.Net;
-using System.Text;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using Opportunity.Api;
 using Xunit;
 
@@ -8,136 +12,340 @@ namespace Opportunity.Tests;
 
 public class LanAccessTests
 {
+    const string LanIp = "192.168.3.9";
+    const int LanPort = 47832;
+    const string LanOrigin = "https://192.168.3.9:47832";
+
     sealed class Fixture : IDisposable
     {
-        readonly string _dir = Path.Combine(Path.GetTempPath(), "opportunity-lan-test-" + Guid.NewGuid().ToString("N"));
+        public string Dir { get; } = Path.Combine(Path.GetTempPath(), "opportunity-lan-test-" + Guid.NewGuid().ToString("N"));
         public LanAccess Lan { get; }
-        public string Password { get; }
-        public string PasswordPath => Path.Combine(_dir, "lan-password.txt");
-        public Fixture()
-        {
-            Lan = LanAccess.Create(_dir, "192.168.3.9", 47832);
-            Password = File.ReadAllText(PasswordPath);
-        }
+        public Fixture() => Lan = LanAccess.Create(Dir, LanIp, LanPort);
         public void Dispose()
         {
             Lan.Certificate.Dispose();
-            Directory.Delete(_dir, recursive: true);
+            Directory.Delete(Dir, recursive: true);
         }
     }
 
     static DefaultHttpContext Request(string method = "GET", string path = "/api/profiles")
     {
         var ctx = new DefaultHttpContext();
-        ctx.Connection.LocalPort = 47832;
+        ctx.Connection.LocalPort = LanPort;
         ctx.Connection.RemoteIpAddress = IPAddress.Parse("192.168.3.10");
         ctx.Request.Scheme = "https";
-        ctx.Request.Host = new HostString("192.168.3.9", 47832);
+        ctx.Request.Host = new HostString(LanIp, LanPort);
         ctx.Request.Method = method;
         ctx.Request.Path = path;
         ctx.Response.Body = new MemoryStream();
         return ctx;
     }
 
-    static async Task Run(LanAccess lan, HttpContext ctx)
+    /// <summary>Executa o middleware; 204 indica que a requisição chegou ao aplicativo.</summary>
+    static async Task<int> Status(LanAccess lan, HttpContext ctx)
     {
         await lan.HandleAsync(ctx, c => { c.Response.StatusCode = 204; return Task.CompletedTask; });
-    }
-
-    static async Task<DefaultHttpContext> Login(LanAccess lan, string password)
-    {
-        var ctx = Request("POST", "/_lan/login");
-        ctx.Request.Headers.Origin = "https://192.168.3.9:47832";
-        ctx.Request.ContentType = "application/x-www-form-urlencoded";
-        var body = Encoding.UTF8.GetBytes("password=" + Uri.EscapeDataString(password));
-        ctx.Request.Body = new MemoryStream(body);
-        ctx.Request.ContentLength = body.Length;
-        await Run(lan, ctx);
-        return ctx;
-    }
-
-    static string SessionCookie(HttpContext login) => login.Response.Headers.SetCookie.ToString().Split(';')[0];
-
-    static async Task<int> StatusWithSession(LanAccess lan, string cookie)
-    {
-        var ctx = Request();
-        ctx.Request.Headers.Cookie = cookie;
-        await Run(lan, ctx);
         return ctx.Response.StatusCode;
     }
 
-    [Fact]
-    public async Task ChangedPasswordFileWorksWithoutRestartAndOldPasswordStops()
+    // ---- Sem senha: leitura e mutação legítimas ----
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/index.html")]
+    [InlineData("/api/profiles")]
+    [InlineData("/api/listings")]
+    public async Task GetPageAndApiWorkWithoutPasswordOrCookie(string path)
     {
         using var fixture = new Fixture();
-        var oldPassword = fixture.Password;
-        File.WriteAllText(fixture.PasswordPath, "minhasenha\n");
-        Assert.Equal(401, (await Login(fixture.Lan, oldPassword)).Response.StatusCode);
-        Assert.Equal(302, (await Login(fixture.Lan, "minhasenha")).Response.StatusCode);
+        var ctx = Request("GET", path);
+        Assert.Equal(204, await Status(fixture.Lan, ctx));
+        Assert.False(ctx.Response.Headers.ContainsKey("Set-Cookie"));
+        Assert.Equal("no-store", ctx.Response.Headers.CacheControl.ToString());
+        Assert.Equal("DENY", ctx.Response.Headers.XFrameOptions.ToString());
+        Assert.Equal("same-origin", ctx.Response.Headers["Cross-Origin-Resource-Policy"].ToString());
+    }
+
+    [Theory]
+    [InlineData("POST")]
+    [InlineData("PUT")]
+    [InlineData("PATCH")]
+    [InlineData("DELETE")]
+    public async Task LegitimateBrowserMutationIsAllowed(string method)
+    {
+        using var fixture = new Fixture();
+        var ctx = Request(method);
+        ctx.Request.Headers.Origin = LanOrigin;
+        ctx.Request.Headers["Sec-Fetch-Site"] = "same-origin";
+        ctx.Request.Headers["X-Central"] = "1";
+        Assert.Equal(204, await Status(fixture.Lan, ctx));
     }
 
     [Fact]
-    public async Task PasswordChangeInvalidatesPreviousSessions()
+    public async Task MutationDoesNotDependOnOptionalBrowserHeaders()
     {
         using var fixture = new Fixture();
-        var oldCookie = SessionCookie(await Login(fixture.Lan, fixture.Password));
-        Assert.Equal(204, await StatusWithSession(fixture.Lan, oldCookie));
-        File.WriteAllText(fixture.PasswordPath, "outra-senha");
-        Assert.Equal(401, await StatusWithSession(fixture.Lan, oldCookie));
-        var newCookie = SessionCookie(await Login(fixture.Lan, "outra-senha"));
-        Assert.NotEqual(oldCookie, newCookie);
-        Assert.Equal(204, await StatusWithSession(fixture.Lan, newCookie));
-        Assert.Equal(401, await StatusWithSession(fixture.Lan, oldCookie));
+        // Sem Origin e sem Sec-Fetch-Site (navegador antigo, proxy que remove cabeçalhos, cliente não-navegador).
+        var ctx = Request("POST");
+        ctx.Request.Headers["X-Central"] = "1";
+        Assert.Equal(204, await Status(fixture.Lan, ctx));
+    }
+
+    [Theory]
+    [InlineData("same-origin")]
+    [InlineData("none")]
+    public async Task NavigationAndSameOriginReadsAreAllowed(string fetchSite)
+    {
+        using var fixture = new Fixture();
+        var ctx = Request("GET", "/");
+        ctx.Request.Headers["Sec-Fetch-Site"] = fetchSite;
+        Assert.Equal(204, await Status(fixture.Lan, ctx));
+    }
+
+    [Fact]
+    public async Task GetWithMatchingOriginIsAllowed()
+    {
+        using var fixture = new Fixture();
+        var ctx = Request();
+        ctx.Request.Headers.Origin = LanOrigin;
+        Assert.Equal(204, await Status(fixture.Lan, ctx));
+    }
+
+    // ---- Bloqueios ----
+
+    [Theory]
+    [InlineData("https://evil.example")]
+    [InlineData("http://192.168.3.9:47832")]   // esquema diferente
+    [InlineData("https://192.168.3.9:47831")]  // outra porta (serviço local)
+    [InlineData("https://192.168.3.9")]        // sem porta
+    [InlineData("https://127.0.0.1:47831")]
+    [InlineData("null")]
+    public async Task ExternalOriginIsBlockedEvenWithXCentral(string origin)
+    {
+        using var fixture = new Fixture();
+        foreach (var method in new[] { "GET", "POST", "DELETE" })
+        {
+            var ctx = Request(method);
+            ctx.Request.Headers.Origin = origin;
+            ctx.Request.Headers["X-Central"] = "1";
+            Assert.Equal(403, await Status(fixture.Lan, ctx));
+        }
+    }
+
+    [Theory]
+    [InlineData("attacker.example", LanPort)]
+    [InlineData("localhost", LanPort)]
+    [InlineData("127.0.0.1", LanPort)]
+    [InlineData("192.168.3.9", 47831)]  // porta diferente
+    [InlineData("192.168.3.10", LanPort)] // outro IP
+    public async Task InvalidHostIsBlocked(string host, int port)
+    {
+        using var fixture = new Fixture();
+        var ctx = Request();
+        ctx.Request.Host = new HostString(host, port);
+        Assert.Equal(403, await Status(fixture.Lan, ctx));
+        ctx = Request("POST");
+        ctx.Request.Host = new HostString(host, port);
+        ctx.Request.Headers["X-Central"] = "1";
+        Assert.Equal(403, await Status(fixture.Lan, ctx));
+    }
+
+    [Fact]
+    public async Task HostWithoutPortIsBlocked()
+    {
+        using var fixture = new Fixture();
+        var ctx = Request();
+        ctx.Request.Host = new HostString(LanIp);
+        Assert.Equal(403, await Status(fixture.Lan, ctx));
+    }
+
+    [Theory]
+    [InlineData("cross-site")]
+    [InlineData("same-site")]   // inclui outra porta do mesmo IP
+    [InlineData("unexpected")]
+    [InlineData("")]
+    public async Task CrossSiteFetchMetadataIsBlockedOnReadsAndWrites(string fetchSite)
+    {
+        using var fixture = new Fixture();
+        var read = Request();
+        read.Request.Headers["Sec-Fetch-Site"] = fetchSite;
+        Assert.Equal(403, await Status(fixture.Lan, read));
+        var write = Request("POST");
+        write.Request.Headers["Sec-Fetch-Site"] = fetchSite;
+        write.Request.Headers["X-Central"] = "1";
+        Assert.Equal(403, await Status(fixture.Lan, write));
+    }
+
+    [Theory]
+    [InlineData("cross-site", "/", "document")]
+    [InlineData("same-site", "/", "document")]
+    [InlineData("cross-site", "/index.html", "document")]
+    [InlineData("cross-site", "/", null)]
+    public async Task ExternalLinkCanNavigateToInitialDocument(string site, string path, string? destination)
+    {
+        using var fixture = new Fixture();
+        var ctx = Request("GET", path);
+        ctx.Request.Headers["Sec-Fetch-Site"] = site;
+        ctx.Request.Headers["Sec-Fetch-Mode"] = "navigate";
+        if (destination is not null) ctx.Request.Headers["Sec-Fetch-Dest"] = destination;
+        Assert.Equal(204, await Status(fixture.Lan, ctx));
+    }
+
+    [Theory]
+    [InlineData("cross-site", "/api/profiles", "navigate", "document", "GET")]
+    [InlineData("same-site", "/api/profiles", "navigate", "document", "GET")]
+    [InlineData("cross-site", "/", "navigate", "iframe", "GET")]
+    [InlineData("cross-site", "/", "no-cors", "document", "GET")]
+    [InlineData("cross-site", "/", "navigate", "document", "POST")]
+    public async Task ExternalRequestsCannotUseNavigationExceptionForOtherResources(
+        string site, string path, string mode, string destination, string method)
+    {
+        using var fixture = new Fixture();
+        var ctx = Request(method, path);
+        ctx.Request.Headers["Sec-Fetch-Site"] = site;
+        ctx.Request.Headers["Sec-Fetch-Mode"] = mode;
+        ctx.Request.Headers["Sec-Fetch-Dest"] = destination;
+        ctx.Request.Headers["X-Central"] = "1";
+        Assert.Equal(403, await Status(fixture.Lan, ctx));
+    }
+
+    [Fact]
+    public async Task FetchSiteNoneIsNotAcceptedForMutation()
+    {
+        using var fixture = new Fixture();
+        var ctx = Request("POST");
+        ctx.Request.Headers["Sec-Fetch-Site"] = "none";
+        ctx.Request.Headers["X-Central"] = "1";
+        Assert.Equal(403, await Status(fixture.Lan, ctx));
+    }
+
+    [Theory]
+    [InlineData("POST", null)]
+    [InlineData("POST", "")]
+    [InlineData("POST", "0")]
+    [InlineData("POST", "true")]
+    [InlineData("PUT", null)]
+    [InlineData("DELETE", null)]
+    [InlineData("PATCH", null)]
+    [InlineData("OPTIONS", null)] // preflight CORS nunca é atendido
+    public async Task MutationWithoutValidXCentralIsBlocked(string method, string? header)
+    {
+        using var fixture = new Fixture();
+        var ctx = Request(method);
+        ctx.Request.Headers.Origin = LanOrigin;
+        ctx.Request.Headers["Sec-Fetch-Site"] = "same-origin";
+        if (header is not null) ctx.Request.Headers["X-Central"] = header;
+        Assert.Equal(403, await Status(fixture.Lan, ctx));
+        Assert.False(ctx.Response.Headers.ContainsKey("Access-Control-Allow-Origin"));
+    }
+
+    [Fact]
+    public async Task NonHttpsAndPublicRemoteAreBlocked()
+    {
+        using var fixture = new Fixture();
+        var http = Request();
+        http.Request.Scheme = "http";
+        Assert.Equal(403, await Status(fixture.Lan, http));
+        foreach (var remote in new[] { "8.8.8.8", "127.0.0.1", "169.254.1.1" })
+        {
+            var ctx = Request();
+            ctx.Connection.RemoteIpAddress = IPAddress.Parse(remote);
+            Assert.Equal(403, await Status(fixture.Lan, ctx));
+        }
+        var none = Request();
+        none.Connection.RemoteIpAddress = null;
+        Assert.Equal(403, await Status(fixture.Lan, none));
+    }
+
+    [Fact]
+    public async Task BlockedRequestsNeverReachTheApplication()
+    {
+        using var fixture = new Fixture();
+        var reached = false;
+        var ctx = Request("POST");
+        ctx.Request.Headers.Origin = "https://evil.example";
+        ctx.Request.Headers["X-Central"] = "1";
+        await fixture.Lan.HandleAsync(ctx, _ => { reached = true; return Task.CompletedTask; });
+        Assert.False(reached);
+        Assert.Equal(403, ctx.Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task OldLoginRouteAndCookieHaveNoSpecialMeaning()
+    {
+        using var fixture = new Fixture();
+        // Rota antiga de login não existe mais: GET passa como qualquer outra (o app decide), POST exige X-Central.
+        var get = Request("GET", "/_lan/login");
+        Assert.Equal(204, await Status(fixture.Lan, get));
+        Assert.False(get.Response.Headers.ContainsKey("Set-Cookie"));
+        var post = Request("POST", "/_lan/login");
+        post.Request.Headers.Origin = LanOrigin;
+        Assert.Equal(403, await Status(fixture.Lan, post));
+        // Cookie de sessão antigo é ignorado: não é necessário nem concede nada além do que já é público na LAN.
+        var stale = Request();
+        stale.Request.Headers.Cookie = "central_lan=qualquer";
+        Assert.Equal(204, await Status(fixture.Lan, stale));
+    }
+
+    // ---- Inicialização, certificado e arquivos ----
+
+    [Fact]
+    public void CreateDoesNotCreateReadOrTouchPasswordFile()
+    {
+        using var fixture = new Fixture();
+        Assert.False(File.Exists(Path.Combine(fixture.Dir, "lan-password.txt")));
+        Assert.Equal(new[] { "lan-192-168-3-9.pfx" }, Directory.GetFiles(fixture.Dir).Select(Path.GetFileName).ToArray());
     }
 
     [Theory]
     [InlineData("")]
-    [InlineData("   \r\n")]
-    [InlineData("1234567")]
-    [InlineData("MISSING")]
-    [InlineData("TOO-LONG")]
-    public async Task InvalidPasswordFileFailsClosed(string content)
-    {
-        using var fixture = new Fixture();
-        var cookie = SessionCookie(await Login(fixture.Lan, fixture.Password));
-        Assert.Equal(204, await StatusWithSession(fixture.Lan, cookie));
-        if (content == "MISSING") File.Delete(fixture.PasswordPath);
-        else File.WriteAllText(fixture.PasswordPath, content == "TOO-LONG" ? new string('a', 129) : content);
-        // A própria senha escrita no arquivo (quando existe) não pode autenticar.
-        var attempt = content == "MISSING" ? fixture.Password : content.Trim();
-        Assert.Equal(401, (await Login(fixture.Lan, attempt)).Response.StatusCode);
-        Assert.Equal(401, await StatusWithSession(fixture.Lan, cookie));
-    }
-
-    [Fact]
-    public async Task EightCharacterPasswordIsAccepted()
-    {
-        using var fixture = new Fixture();
-        File.WriteAllText(fixture.PasswordPath, "12345678");
-        Assert.Equal(302, (await Login(fixture.Lan, "12345678")).Response.StatusCode);
-    }
-
-    [Theory]
-    [InlineData("12345678", true)]
-    [InlineData("1234567", false)]
-    public void StartupAcceptsOnlyValidExistingPassword(string password, bool valid)
+    [InlineData("curta")]
+    [InlineData("senha-antiga-valida-123456")]
+    public void LegacyPasswordFileIsIgnoredAndLeftUntouched(string content)
     {
         var dir = Path.Combine(Path.GetTempPath(), "opportunity-lan-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
         {
-            File.WriteAllText(Path.Combine(dir, "lan-password.txt"), password);
-            if (valid) LanAccess.Create(dir, "192.168.3.9", 47832).Certificate.Dispose();
-            else Assert.Throws<InvalidOperationException>(() => LanAccess.Create(dir, "192.168.3.9", 47832));
+            var legacy = Path.Combine(dir, "lan-password.txt");
+            File.WriteAllText(legacy, content);
+            var before = File.GetLastWriteTimeUtc(legacy);
+            var lan = LanAccess.Create(dir, LanIp, LanPort);
+            lan.Certificate.Dispose();
+            Assert.Equal(content, File.ReadAllText(legacy));
+            Assert.Equal(before, File.GetLastWriteTimeUtc(legacy));
         }
         finally { Directory.Delete(dir, recursive: true); }
     }
 
     [Fact]
-    public void GeneratedInitialPasswordRemainsStrong()
+    public void PersistentCertificateIsReusedAcrossRestarts()
     {
         using var fixture = new Fixture();
-        Assert.True(fixture.Password.Length >= 32);
+        var pfx = Path.Combine(fixture.Dir, "lan-192-168-3-9.pfx");
+        var bytes = File.ReadAllBytes(pfx);
+        var thumbprint = fixture.Lan.Certificate.Thumbprint;
+        var again = LanAccess.Create(fixture.Dir, LanIp, LanPort);
+        try
+        {
+            Assert.Equal(thumbprint, again.Certificate.Thumbprint);
+            Assert.Equal(bytes, File.ReadAllBytes(pfx));
+            Assert.True(again.Certificate.HasPrivateKey);
+        }
+        finally { again.Certificate.Dispose(); }
+    }
+
+    [Theory]
+    [InlineData("0.0.0.0")]
+    [InlineData("127.0.0.1")]
+    [InlineData("8.8.8.8")]
+    [InlineData("::1")]
+    [InlineData("não-é-ip")]
+    public void CreateRefusesNonPrivateOrInvalidAddress(string ip)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "opportunity-lan-test-" + Guid.NewGuid().ToString("N"));
+        try { Assert.Throws<InvalidOperationException>(() => LanAccess.Create(dir, ip, LanPort)); }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
     }
 
     [Theory]
@@ -153,84 +361,90 @@ public class LanAccessTests
     public void UnavailableAddressAndOccupiedPortAreDetected()
     {
         Assert.False(LanAccess.IsAddressAvailable(IPAddress.Parse("10.254.253.252")));
-        using var socket = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        using var socket = new TcpListener(IPAddress.Loopback, 0);
         socket.Start();
         int port = ((IPEndPoint)socket.LocalEndpoint).Port;
         Assert.False(LanAccess.IsPortAvailable(IPAddress.Loopback, port));
     }
 
-    [Fact]
-    public async Task UnauthenticatedApiAndSpoofedHostAreDenied()
+    // ---- Requisições reais (Kestrel + HTTPS + HttpClient) ----
+
+    static IPAddress? LocalPrivateAddress() => NetworkInterface.GetAllNetworkInterfaces()
+        .Where(a => a.OperationalStatus == OperationalStatus.Up && a.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+        .SelectMany(a => a.GetIPProperties().UnicastAddresses)
+        .Select(u => u.Address)
+        .FirstOrDefault(LanAccess.IsPrivateAddress);
+
+    static int FreePort(IPAddress address)
     {
-        using var fixture = new Fixture();
-        var lan = fixture.Lan;
-        var ctx = Request();
-        await Run(lan, ctx);
-        Assert.Equal(401, ctx.Response.StatusCode);
-        ctx = Request();
-        ctx.Request.Host = new HostString("attacker.example", 47832);
-        await Run(lan, ctx);
-        Assert.Equal(403, ctx.Response.StatusCode);
+        using var l = new TcpListener(address, 0);
+        l.Start();
+        return ((IPEndPoint)l.LocalEndpoint).Port;
     }
 
+    /// <summary>
+    /// Sobe um Kestrel HTTPS real no IP privado desta máquina, com o mesmo encadeamento de Program.cs (middleware LAN antes do app),
+    /// e exercita com HttpClient. Se a máquina não tiver IPv4 privado ativo, não há onde ligar a porta e o teste termina sem verificar.
+    /// </summary>
     [Fact]
-    public async Task LoginCreatesSecureSessionAndMutationRequiresMatchingOriginAndHeader()
+    public async Task RealHttpsRequestsFollowTheSamePolicy()
     {
-        using var fixture = new Fixture();
-        var lan = fixture.Lan;
-        var password = fixture.Password;
-        var login = Request("POST", "/_lan/login");
-        login.Request.Headers.Origin = "https://192.168.3.9:47832";
-        login.Request.ContentType = "application/x-www-form-urlencoded";
-        var encoded = Encoding.UTF8.GetBytes("password=" + password);
-        login.Request.Body = new MemoryStream(encoded);
-        login.Request.ContentLength = encoded.Length;
-        await Run(lan, login);
-        Assert.Equal(302, login.Response.StatusCode);
-        var cookie = login.Response.Headers.SetCookie.ToString();
-        Assert.Contains("secure", cookie, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("httponly", cookie, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("samesite=strict", cookie, StringComparison.OrdinalIgnoreCase);
-        var token = cookie.Split(';')[0];
-
-        var get = Request();
-        get.Request.Headers.Cookie = token;
-        await Run(lan, get);
-        Assert.Equal(204, get.Response.StatusCode);
-        var evil = Request("POST");
-        evil.Request.Headers.Cookie = token;
-        evil.Request.Headers.Origin = "https://evil.example";
-        evil.Request.Headers["X-Central"] = "1";
-        await Run(lan, evil);
-        Assert.Equal(403, evil.Response.StatusCode);
-        var missingHeader = Request("POST");
-        missingHeader.Request.Headers.Cookie = token;
-        missingHeader.Request.Headers.Origin = "https://192.168.3.9:47832";
-        await Run(lan, missingHeader);
-        Assert.Equal(403, missingHeader.Response.StatusCode);
-        var good = Request("POST");
-        good.Request.Headers.Cookie = token;
-        good.Request.Headers.Origin = "https://192.168.3.9:47832";
-        good.Request.Headers["X-Central"] = "1";
-        await Run(lan, good);
-        Assert.Equal(204, good.Response.StatusCode);
-    }
-
-    [Fact]
-    public async Task FailedLoginsAreLimited()
-    {
-        using var fixture = new Fixture();
-        var lan = fixture.Lan;
-        for (int i = 0; i < 6; i++)
+        var address = LocalPrivateAddress();
+        if (address is null) return;
+        var port = FreePort(address);
+        var dir = Path.Combine(Path.GetTempPath(), "opportunity-lan-test-" + Guid.NewGuid().ToString("N"));
+        var lan = LanAccess.Create(dir, address.ToString(), port);
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(o => o.Listen(address, port, e => e.UseHttps(lan.Certificate)));
+        var app = builder.Build();
+        var writes = 0;
+        app.Use((HttpContext ctx, RequestDelegate next) => lan.IsLanRequest(ctx) ? lan.HandleAsync(ctx, next) : next(ctx));
+        app.MapGet("/", () => "pagina");
+        app.MapGet("/api/profiles", () => Results.Json(new[] { "perfil" }));
+        app.MapPost("/api/profiles", () => { Interlocked.Increment(ref writes); return Results.Json(new { ok = true }); });
+        await app.StartAsync();
+        try
         {
-            var ctx = Request("POST", "/_lan/login");
-            ctx.Request.Headers.Origin = "https://192.168.3.9:47832";
-            ctx.Request.ContentType = "application/x-www-form-urlencoded";
-            var body = Encoding.UTF8.GetBytes("password=incorrect");
-            ctx.Request.Body = new MemoryStream(body);
-            ctx.Request.ContentLength = body.Length;
-            await Run(lan, ctx);
-            Assert.Equal(i < 5 ? 401 : 403, ctx.Response.StatusCode);
+            using var handler = new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, cert, _, _) => cert?.Thumbprint == lan.Certificate.Thumbprint };
+            using var http = new HttpClient(handler);
+            var origin = $"https://{address}:{port}";
+
+            Assert.Equal("pagina", await http.GetStringAsync(origin + "/"));
+            Assert.Contains("perfil", await http.GetStringAsync(origin + "/api/profiles"));
+
+            HttpRequestMessage Post(Action<HttpRequestMessage>? tweak = null)
+            {
+                var m = new HttpRequestMessage(HttpMethod.Post, origin + "/api/profiles") { Content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json") };
+                m.Headers.TryAddWithoutValidation("X-Central", "1");
+                tweak?.Invoke(m);
+                return m;
+            }
+
+            Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(Post(m => { m.Headers.Add("Origin", origin); m.Headers.Add("Sec-Fetch-Site", "same-origin"); }))).StatusCode);
+            Assert.Equal(1, writes);
+            Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(Post())).StatusCode); // sem Origin/Sec-Fetch-Site
+            Assert.Equal(2, writes);
+
+            Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Post(m => m.Headers.Add("Origin", "https://evil.example")))).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Post(m => m.Headers.Add("Sec-Fetch-Site", "cross-site")))).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Post(m => m.Headers.Remove("X-Central")))).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Post(m => m.Headers.Host = "attacker.example:" + port))).StatusCode);
+            var preflight = new HttpRequestMessage(HttpMethod.Options, origin + "/api/profiles");
+            preflight.Headers.Add("Origin", "https://evil.example");
+            preflight.Headers.Add("Access-Control-Request-Method", "POST");
+            preflight.Headers.Add("Access-Control-Request-Headers", "x-central");
+            var pre = await http.SendAsync(preflight);
+            Assert.Equal(HttpStatusCode.Forbidden, pre.StatusCode);
+            Assert.False(pre.Headers.Contains("Access-Control-Allow-Origin"));
+            Assert.Equal(2, writes); // nenhum bloqueio chegou ao aplicativo
+        }
+        finally
+        {
+            await app.StopAsync();
+            await app.DisposeAsync();
+            lan.Certificate.Dispose();
+            Directory.Delete(dir, recursive: true);
         }
     }
 }

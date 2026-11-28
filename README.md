@@ -7,7 +7,7 @@ Aplicativo pessoal para Windows que organiza buscas por perfil, avalia anúncios
 No PowerShell, execute:
 
 ```powershell
-Invoke-WebRequest 'https://raw.githubusercontent.com/mendes033/central-oportunidades/v0.1.4/install/install.ps1' -OutFile "$env:TEMP\central-instalar.ps1"; powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\central-instalar.ps1" -Repo 'mendes033/central-oportunidades' -Version 'v0.1.4'
+Invoke-WebRequest 'https://raw.githubusercontent.com/mendes033/central-oportunidades/v0.1.5/install/install.ps1' -OutFile "$env:TEMP\central-instalar.ps1"; powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\central-instalar.ps1" -Repo 'mendes033/central-oportunidades' -Version 'v0.1.5'
 ```
 
 O instalador baixa o pacote, verifica seu SHA-256, inicia o serviço local e registra uma tarefa para iniciá-lo no logon do usuário. Não exige administrador. Veja [instalação, atualização e remoção](docs/INSTALACAO.md) e [segurança](docs/SEGURANCA.md). O executável não é assinado digitalmente.

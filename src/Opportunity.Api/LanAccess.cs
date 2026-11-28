@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -6,87 +5,26 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
-using System.Text;
 
 namespace Opportunity.Api;
 
-/// <summary>Acesso LAN opcional, em porta HTTPS separada, com senha e sessão volátil.</summary>
+/// <summary>
+/// Acesso LAN opcional (opt-in), em porta HTTPS separada e SEM autenticação: qualquer dispositivo da rede local
+/// que alcance o IP privado configurado lê e altera os dados. A proteção restante é contra páginas web de
+/// outras origens (CSRF/DNS rebinding), não contra pessoas da rede: Host exato, Origin e Sec-Fetch-Site quando
+/// o navegador os envia, e X-Central: 1 em toda mutação (força preflight CORS, que o servidor nunca autoriza).
+/// </summary>
 public sealed class LanAccess
 {
-    const string CookieName = "central_lan";
-    const string LoginPath = "/_lan/login";
-    const int MinPasswordLength = 8;
-    const int MaxPasswordLength = 128;
-    const int MaxPasswordFileBytes = 1024;
-    readonly string _passwordPath;
-    readonly object _sessionLock = new();
-    // Sessão atrelada à senha vigente: trocar lan-password.txt rotaciona a sessão e invalida as anteriores.
-    byte[] _activePasswordHash;
-    string _session;
-    byte[] _sessionHash;
-    readonly ConcurrentDictionary<string, AttemptWindow> _attempts = new();
-    readonly object _globalLock = new();
-    DateTimeOffset _globalWindow = DateTimeOffset.UtcNow;
-    int _globalAttempts;
-
-    sealed class AttemptWindow
-    {
-        public DateTimeOffset Start = DateTimeOffset.UtcNow;
-        public int Count;
-    }
-
     public IPAddress Address { get; }
     public int Port { get; }
     public X509Certificate2 Certificate { get; }
 
-    LanAccess(IPAddress address, int port, X509Certificate2 certificate, string passwordPath, byte[] passwordHash)
+    LanAccess(IPAddress address, int port, X509Certificate2 certificate)
     {
         Address = address;
         Port = port;
         Certificate = certificate;
-        _passwordPath = passwordPath;
-        _activePasswordHash = passwordHash;
-        (_session, _sessionHash) = NewSession();
-    }
-
-    static (string Token, byte[] Hash) NewSession()
-    {
-        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        return (token, SHA256.HashData(Encoding.UTF8.GetBytes(token)));
-    }
-
-    /// <summary>Lê e valida a senha do arquivo a cada uso. Nunca expõe o conteúdo; qualquer falha nega acesso.</summary>
-    static bool TryReadPasswordHash(string path, out byte[] hash)
-    {
-        hash = Array.Empty<byte>();
-        try
-        {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (stream.Length > MaxPasswordFileBytes) return false;
-            using var reader = new StreamReader(stream, new UTF8Encoding(false, true), true);
-            var secret = reader.ReadToEnd().Trim();
-            if (secret.Length is < MinPasswordLength or > MaxPasswordLength) return false;
-            hash = SHA256.HashData(Encoding.UTF8.GetBytes(secret));
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
-        {
-            return false;
-        }
-    }
-
-    /// <summary>Se a senha vigente mudou, descarta a sessão anterior. Retorna a sessão atual.</summary>
-    (string Token, byte[] Hash) CurrentSession(byte[] passwordHash)
-    {
-        lock (_sessionLock)
-        {
-            if (!CryptographicOperations.FixedTimeEquals(passwordHash, _activePasswordHash))
-            {
-                _activePasswordHash = passwordHash;
-                (_session, _sessionHash) = NewSession();
-            }
-            return (_session, _sessionHash);
-        }
     }
 
     public static bool IsPrivateAddress(IPAddress address)
@@ -120,17 +58,6 @@ public sealed class LanAccess
             throw new InvalidOperationException("Acesso LAN exige endereço IPv4 privado específico.");
         if (port is < 1024 or > 65535) throw new InvalidOperationException("Porta LAN inválida.");
         Directory.CreateDirectory(dataDir);
-        var passwordPath = Path.Combine(dataDir, "lan-password.txt");
-        if (!File.Exists(passwordPath))
-        {
-            var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
-            using (var stream = new FileStream(passwordPath, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
-            RestrictFile(passwordPath);
-            File.WriteAllText(passwordPath, password, new UTF8Encoding(false));
-        }
-        RestrictFile(passwordPath);
-        if (!TryReadPasswordHash(passwordPath, out var passwordHash))
-            throw new InvalidOperationException($"Senha LAN deve ter entre {MinPasswordLength} e {MaxPasswordLength} caracteres.");
 
         // Certificado distinto por IP; o navegador precisa aceitar o certificado autossinado.
         var certPath = Path.Combine(dataDir, $"lan-{address.ToString().Replace('.', '-')}.pfx");
@@ -153,7 +80,7 @@ public sealed class LanAccess
         var loaded = new X509Certificate2(File.ReadAllBytes(certPath), (string?)null, keyFlags);
         if (!loaded.HasPrivateKey || loaded.NotAfter.ToUniversalTime() <= DateTime.UtcNow)
             throw new InvalidOperationException("Certificado LAN inválido ou expirado; renove o arquivo protegido.");
-        return new LanAccess(address, port, loaded, passwordPath, passwordHash);
+        return new LanAccess(address, port, loaded);
     }
 
     static void RestrictFile(string path)
@@ -173,48 +100,46 @@ public sealed class LanAccess
         }
     }
 
-    bool AllowAttempt(string key)
-    {
-        var now = DateTimeOffset.UtcNow;
-        lock (_globalLock)
-        {
-            if (now - _globalWindow > TimeSpan.FromMinutes(1)) { _globalWindow = now; _globalAttempts = 0; }
-            if (++_globalAttempts > 30) return false;
-        }
-        if (_attempts.Count > 1024) _attempts.Clear();
-        var entry = _attempts.GetOrAdd(key, _ => new AttemptWindow());
-        lock (entry)
-        {
-            if (now - entry.Start > TimeSpan.FromMinutes(1)) { entry.Start = now; entry.Count = 0; }
-            return ++entry.Count <= 5;
-        }
-    }
-
-    static bool MatchesHash(string? value, byte[] expected)
-    {
-        if (value is null || value.Length > 512) return false;
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(value));
-        return CryptographicOperations.FixedTimeEquals(hash, expected);
-    }
-
     public bool IsLanRequest(HttpContext context) => context.Connection.LocalPort == Port;
 
     public async Task HandleAsync(HttpContext context, RequestDelegate next)
     {
         var request = context.Request;
         var exactHost = request.Host.Host == Address.ToString() && request.Host.Port == Port;
-        if (!request.IsHttps || !exactHost || !IPAddress.TryParse(context.Connection.RemoteIpAddress?.ToString(), out var remote) || !IsPrivateAddress(remote))
+        if (!request.IsHttps || !exactHost || context.Connection.RemoteIpAddress is not { } remote || !IsPrivateAddress(remote))
         {
             context.Response.StatusCode = 403;
             return;
         }
-        if (request.Headers.TryGetValue("Sec-Fetch-Site", out var site) && site == "cross-site")
+        var mutating = !(HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method));
+        // Um link de outro aplicativo pode iniciar navegação legítima ao documento inicial.
+        // Nunca estendemos essa exceção à API, aos subrecursos ou a alterações de dados.
+        if (request.Headers.TryGetValue("Sec-Fetch-Site", out var site))
+        {
+            var value = site.ToString();
+            var destination = request.Headers["Sec-Fetch-Dest"].ToString();
+            var initialNavigation = HttpMethods.IsGet(request.Method)
+                && (request.Path == "/" || request.Path == "/index.html")
+                && request.Headers["Sec-Fetch-Mode"].ToString().Equals("navigate", StringComparison.OrdinalIgnoreCase)
+                && (destination.Length == 0 || destination.Equals("document", StringComparison.OrdinalIgnoreCase))
+                && (value.Equals("cross-site", StringComparison.OrdinalIgnoreCase) || value.Equals("same-site", StringComparison.OrdinalIgnoreCase));
+            var allowed = value.Equals("same-origin", StringComparison.OrdinalIgnoreCase)
+                || (!mutating && value.Equals("none", StringComparison.OrdinalIgnoreCase))
+                || initialNavigation;
+            if (!allowed)
+            {
+                context.Response.StatusCode = 403;
+                return;
+            }
+        }
+        // Origin é opcional (navegadores o omitem em GET same-origin), mas, se presente, precisa ser exatamente esta origem.
+        if (request.Headers.TryGetValue("Origin", out var requestOrigin) && requestOrigin.ToString() != $"https://{Address}:{Port}")
         {
             context.Response.StatusCode = 403;
             return;
         }
-        var origin = $"https://{Address}:{Port}";
-        if (request.Headers.TryGetValue("Origin", out var requestOrigin) && requestOrigin.ToString() != origin)
+        // Mutação (inclui OPTIONS/preflight) exige X-Central: 1; não depende de Origin, que pode ser omitido legitimamente.
+        if (mutating && request.Headers["X-Central"] != "1")
         {
             context.Response.StatusCode = 403;
             return;
@@ -225,56 +150,6 @@ public sealed class LanAccess
         context.Response.Headers.ContentSecurityPolicy = "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
         context.Response.Headers["Cross-Origin-Resource-Policy"] = "same-origin";
-
-        if (request.Path == LoginPath && HttpMethods.IsPost(request.Method))
-        {
-            if (!request.Headers.ContainsKey("Origin") || !request.HasFormContentType || !AllowAttempt(remote.ToString()))
-            {
-                context.Response.StatusCode = 403;
-                return;
-            }
-            var form = await request.ReadFormAsync(context.RequestAborted);
-            // Senha relida a cada tentativa; arquivo ausente/ilegível/inválido nega acesso.
-            if (!TryReadPasswordHash(_passwordPath, out var passwordHash) || !MatchesHash(form["password"].ToString(), passwordHash))
-            {
-                context.Response.StatusCode = 401;
-                await ShowLogin(context, "Senha inválida ou limite de tentativas atingido.");
-                return;
-            }
-            var session = CurrentSession(passwordHash).Token;
-            context.Response.Cookies.Append(CookieName, session, new CookieOptions
-            {
-                HttpOnly = true, Secure = true, SameSite = SameSiteMode.Strict, IsEssential = true, Path = "/"
-            });
-            context.Response.Redirect("/");
-            return;
-        }
-        // Falha ao ler/validar a senha vigente também nega a sessão (fail closed).
-        if (!TryReadPasswordHash(_passwordPath, out var currentPassword)
-            || !MatchesHash(request.Cookies[CookieName], CurrentSession(currentPassword).Hash))
-        {
-            if (HttpMethods.IsGet(request.Method) && !request.Path.StartsWithSegments("/api"))
-            {
-                context.Response.StatusCode = 401;
-                await ShowLogin(context, null);
-            }
-            else context.Response.StatusCode = 401;
-            return;
-        }
-        var mutating = !(HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method));
-        if (mutating && (request.Headers["X-Central"] != "1" || !request.Headers.ContainsKey("Origin")))
-        {
-            context.Response.StatusCode = 403;
-            return;
-        }
         await next(context);
     }
-
-    static Task ShowLogin(HttpContext context, string? error)
-    {
-        context.Response.ContentType = "text/html; charset=utf-8";
-        var message = error is null ? "" : "<p>Senha inválida ou limite de tentativas atingido.</p>";
-        return context.Response.WriteAsync("<!doctype html><html lang=\"pt-BR\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Central de Oportunidades</title><style>*{box-sizing:border-box}body{margin:0;min-height:100svh;display:grid;place-items:center;padding:24px;background:radial-gradient(circle at 20% 15%,#39326b,transparent 45%),radial-gradient(circle at 90% 80%,#064b53,transparent 45%),#090d1d;color:#e8eeff;font:16px system-ui,sans-serif}main{width:min(100%,440px);padding:28px;border:1px solid #a7c0ff33;border-radius:24px;background:#1e2545dc;box-shadow:0 20px 65px #0005}h1{font-size:1.5rem;margin:0 0 12px}p{color:#c0cbe0;line-height:1.5}form,label{display:grid;gap:12px}input,button{width:100%;font:inherit;border-radius:12px;padding:13px}input{background:#10172c;border:1px solid #a7c0ff55;color:white}button{background:linear-gradient(120deg,#775df5,#cd58bb);border:0;color:white;font-weight:700;cursor:pointer}input:focus-visible,button:focus-visible{outline:3px solid #b5a0ff;outline-offset:2px}</style><body><main><h1>Central de Oportunidades</h1><p>Digite a senha de acesso à rede local.</p>" + message + "<form method=\"post\" action=\"/_lan/login\"><label>Senha <input type=\"password\" name=\"password\" required autocomplete=\"current-password\"></label><button type=\"submit\">Entrar</button></form></main></body></html>");
-    }
 }
-

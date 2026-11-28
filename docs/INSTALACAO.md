@@ -23,25 +23,25 @@ Cada requisito não atendido gera uma mensagem acionável (todos os problemas s�
 Recomendado: **baixar, revisar e só então executar**, fixando uma tag ou commit. Não faça `iwr ... | iex`.
 
 ```powershell
-iwr -useb https://raw.githubusercontent.com/mendes033/central-oportunidades/v0.1.4/install/install.ps1 -OutFile install.ps1
+iwr -useb https://raw.githubusercontent.com/mendes033/central-oportunidades/v0.1.5/install/install.ps1 -OutFile install.ps1
 notepad install.ps1        # revise o script antes de executar
-./install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.4
+./install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.5
 ```
 
 Em uma linha (o mesmo, sem a etapa de revisão; **o `-Repo` é obrigatório**, o script não adivinha de onde veio):
 
 ```powershell
-iwr -useb https://raw.githubusercontent.com/mendes033/central-oportunidades/v0.1.4/install/install.ps1 -OutFile install.ps1; ./install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.4
+iwr -useb https://raw.githubusercontent.com/mendes033/central-oportunidades/v0.1.5/install/install.ps1 -OutFile install.ps1; ./install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.5
 ```
 
-Se a política de execução bloquear o script: `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.4` (vale só para aquele processo).
+Se a política de execução bloquear o script: `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Repo mendes033/central-oportunidades -Version v0.1.5` (vale só para aquele processo).
 
 Para ver o que seria feito sem alterar nada: acrescente `-WhatIf`.
 
 ### O que o instalador faz
 
 1. Confere os pré-requisitos.
-2. Resolve a release (`-Version latest` consulta `api.github.com`; prefira uma tag fixa) e baixa, por HTTPS, o asset `central-oportunidades-win-x64-<versão>.zip` e o `SHA256SUMS.txt`. Convenção: tag `v0.1.4`, asset `...-0.1.4.zip`.
+2. Resolve a release (`-Version latest` consulta `api.github.com`; prefira uma tag fixa) e baixa, por HTTPS, o asset `central-oportunidades-win-x64-<versão>.zip` e o `SHA256SUMS.txt`. Convenção: tag `v0.1.5`, asset `...-0.1.5.zip`.
 3. **Verifica o SHA256 do zip contra o `SHA256SUMS.txt`**; se diferir (ou se o arquivo não estiver listado), aborta com código 3 **antes de extrair**. `-Sha256 <hash>` permite conferir também contra um hash obtido por outro canal.
 4. Extrai em pasta de staging com proteção contra zip-slip (entrada que sai da pasta de destino aborta tudo) e limite de 2 GB descompactado.
 5. Para o app (se estiver rodando), faz backup do banco (se existir), troca os binários e preserva os dados.
@@ -68,7 +68,7 @@ O app é iniciado com `--data-dir <pasta de dados> --port <porta>` e escuta **so
 ./install.ps1 -Action Status                  # instalado? tarefa? processo? health check? (exit 0 só se saudável)
 ./install.ps1 -Action Stop
 ./install.ps1 -Action Start
-./install.ps1 -Action Update -Version v0.1.4   # backup do banco + troca + health check + rollback se falhar
+./install.ps1 -Action Update -Version v0.1.5   # backup do banco + troca + health check + rollback se falhar
 ./install.ps1 -Action Update -Force           # reinstala a mesma versão
 ./install.ps1 -Action Uninstall               # remove tarefa, atalho e binários; PRESERVA os dados (pergunta, padrão Não)
 ./install.ps1 -Action Uninstall -RemoveData   # remove também os dados do usuário (irreversível)
@@ -84,10 +84,10 @@ Códigos de saída: 0 sucesso; 1 erro geral; 2 requisitos não atendidos; 3 falh
 ## Gerar a release (mantenedor)
 
 ```powershell
-./scripts/build-release.ps1 -Version 0.1.4
+./scripts/build-release.ps1 -Version 0.1.5
 ```
 
-Executa `npm ci` + `npm run build` em `src/Opportunity.Web`, `dotnet publish -c Release -r win-x64 --self-contained` de `src/Opportunity.Api`, copia `dist` para `wwwroot`, gera `artifacts/release/central-oportunidades-win-x64-0.1.4.zip` e `SHA256SUMS.txt`. **Não publica nada.** O envio ao GitHub é manual (`gh release create v0.1.4 <zip> <sums> --repo mendes033/central-oportunidades`), depois de revisar os artefatos. Requer `dotnet` (SDK 8) e `npm` no PATH.
+Executa `npm ci` + `npm run build` em `src/Opportunity.Web`, `dotnet publish -c Release -r win-x64 --self-contained` de `src/Opportunity.Api`, copia `dist` para `wwwroot`, gera `artifacts/release/central-oportunidades-win-x64-0.1.5.zip` e `SHA256SUMS.txt`. **Não publica nada.** O envio ao GitHub é manual (`gh release create v0.1.5 <zip> <sums> --repo mendes033/central-oportunidades`), depois de revisar os artefatos. Requer `dotnet` (SDK 8) e `npm` no PATH.
 
 ## Credenciais, custos e limitações
 
@@ -109,6 +109,8 @@ Executa `npm ci` + `npm run build` em `src/Opportunity.Web`, `dotnet publish -c 
 
 ## Acesso opcional pelo Wi-Fi
 
+> **Aviso de segurança: o acesso pela rede local NÃO tem senha.** Quando ativado, **qualquer pessoa ou dispositivo conectado ao mesmo Wi-Fi/rede** que alcance o endereço do PC pode abrir a Central, **ler todos os dados** (perfis, anúncios, preços, histórico) e **alterá-los ou apagá-los**. A opção é desativada por padrão e só é ligada se você criar o `lan.json` abaixo. Ative somente em rede doméstica confiável (nunca em Wi-Fi público, de hotel, empresa, universidade ou com convidados) e desative quando não precisar. Tudo o que a interface permite fazer (inclusive alterar configurações e disparar análises com os provedores de IA configurados, que podem ter custo) fica disponível a quem estiver na rede.
+
 O serviço normalmente aceita conexões apenas no próprio computador. Para ativar acesso na rede local, crie o arquivo `lan.json` na pasta de dados `%LOCALAPPDATA%\CentralOportunidades\data`, substituindo o endereço pelo IPv4 privado atual do PC:
 
 ```json
@@ -121,8 +123,12 @@ O serviço normalmente aceita conexões apenas no próprio computador. Para ativ
 }
 ```
 
-Reinicie o serviço. Na primeira inicialização, ele gera `lan-password.txt` e `lan-<ip>.pfx` na mesma pasta, com acesso restrito ao usuário Windows atual. Abra `https://<ip-do-pc>:47832` no celular conectado à mesma rede e digite a senha do arquivo. O certificado é autossinado: o navegador mostrará um aviso de certificado não confiável e exige confirmação para prosseguir; confirme que o endereço é o do seu PC. A senha e o certificado são privados. A sessão não persiste quando o serviço reinicia.
+Reinicie o serviço. Na primeira inicialização, ele gera o certificado `lan-<ip>.pfx` na mesma pasta, com acesso restrito ao usuário Windows atual, e o reutiliza nas inicializações seguintes. Abra `https://<ip-do-pc>:47832` no celular conectado à mesma rede: a Central abre direto, **sem tela de senha nem login**. O certificado é autossinado: o navegador mostrará um aviso de certificado não confiável e exige confirmação para prosseguir; confirme que o endereço é o do seu PC. O arquivo do certificado é privado. Ao iniciar, o serviço registra um aviso de que o acesso LAN sem senha está ativo.
 
-Para usar uma senha pessoal, edite `lan-password.txt` e salve o arquivo (sem aspas; espaços e quebras de linha no início/fim são ignorados): ela deve ter de 8 a 128 caracteres. **Não é preciso reiniciar** — o arquivo é relido a cada tentativa de login e a cada requisição. Ao trocar a senha, a antiga deixa de funcionar e as sessões já abertas no celular são encerradas (será preciso entrar de novo). Se o arquivo ficar ausente, ilegível, vazio ou fora desse tamanho, o acesso pela rede é negado até ser corrigido; ao iniciar o serviço com um arquivo inválido, ele recusa subir. Senhas curtas são mais fáceis de adivinhar: use uma frase longa e exclusiva (o limite de tentativas por minuto continua valendo, mas não substitui uma senha forte). A senha gerada automaticamente, na primeira inicialização, continua tendo 32 caracteres.
+**Arquivo `lan-password.txt` de versões anteriores:** não é mais criado, lido nem usado, e o serviço não o altera. Se existir na pasta de dados, ele é inofensivo e você pode apagá-lo manualmente; se a senha dele foi reaproveitada em outro lugar, troque-a por precaução.
 
-O firewall do Windows precisa permitir entrada na porta configurada, somente em redes confiáveis; a alteração pode exigir permissão administrativa. A rede e o roteador devem permitir comunicação entre os dispositivos (algumas redes de convidados os isolam). Se o endereço do PC mudar, atualize `lan.json` e reinicie. Se o endereço não estiver disponível ou a porta estiver ocupada no início, o serviço continua apenas em `127.0.0.1`; uma alteração de porta por outro processo durante a inicialização ainda pode impedir o início. Para desligar o acesso LAN, defina `Enabled` como `false` e reinicie. Não encaminhe essa porta para a internet.
+**O que continua protegido (e o que não):** a porta LAN só atende HTTPS, ligada ao IP privado configurado, e recusa requisições com `Host` diferente de `https://<ip>:<porta>`, `Origin` de outro site, `Sec-Fetch-Site` diferente de `same-origin` (ou `none`, só em leitura) e escritas sem o cabeçalho `X-Central: 1`. Isso protege contra **páginas de outros sites** abertas no seu celular ou PC tentando agir na Central; **não** protege contra uma pessoa na rede, que pode simplesmente abrir o endereço (ou usar `curl`) e fazer tudo. Não há criptografia de identidade: o HTTPS só impede leitura do tráfego por terceiros. Os cabeçalhos `Origin` e `Sec-Fetch-Site` são verificados quando presentes, mas não são exigidos (navegadores os omitem em alguns casos); a exigência para escrita é `X-Central`. A porta local `127.0.0.1` continua exatamente como antes, apenas no próprio computador.
+
+O firewall do Windows precisa permitir entrada na porta configurada, somente em redes confiáveis; a alteração pode exigir permissão administrativa. A rede e o roteador devem permitir comunicação entre os dispositivos (algumas redes de convidados os isolam). Se o endereço do PC mudar, atualize `lan.json` e reinicie. Se o endereço não estiver disponível ou a porta estiver ocupada no início, o serviço continua apenas em `127.0.0.1`; uma alteração de porta por outro processo durante a inicialização ainda pode impedir o início. Não encaminhe essa porta para a internet (sem senha, ela daria acesso total a qualquer pessoa).
+
+**Como desativar o acesso pela rede:** edite `lan.json` e defina `"Enabled": false` (ou apague o arquivo) e reinicie o serviço; a porta LAN deixa de existir e a Central continua só em `127.0.0.1`. Para fechar também no Windows, remova a regra de firewall que liberou a porta configurada (padrão 47832) ou restrinja-a ao perfil de rede privada. O certificado `lan-<ip>.pfx` pode ser mantido (será reutilizado se reativar) ou apagado.

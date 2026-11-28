@@ -29,7 +29,11 @@ if (builder.Configuration.GetValue<bool>("Lan:Enabled"))
         LanAccess.IsPrivateAddress(parsedAddress) && LanAccess.IsAddressAvailable(parsedAddress) &&
         LanAccess.IsPortAvailable(parsedAddress, lanPort))
     {
-        try { lan = LanAccess.Create(dataDir, lanAddress, lanPort); }
+        try
+        {
+            lan = LanAccess.Create(dataDir, lanAddress, lanPort);
+            Console.Error.WriteLine($"ATENÇÃO: acesso LAN SEM SENHA ativo em https://{lanAddress}:{lanPort}; qualquer dispositivo da rede local pode ler e alterar os dados.");
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
         { Console.Error.WriteLine("Acesso LAN indisponível; a Central permanece acessível no próprio computador."); }
     }
